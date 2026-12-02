@@ -80,13 +80,13 @@ def test_selection_disjoint_excluded_and_frozen(tmp_path):
 def test_metrics_exact_and_undefined():
     rows=[dict(true_class=0,baseline_clean=0,defended_clean=0,baseline_fixed=1,defended_fixed=0),
           dict(true_class=1,baseline_clean=2,defended_clean=1,baseline_fixed=2,defended_fixed=1)]
-    m=summarize(rows,'fixed-example',{'targeted':False})
+    m=summarize(rows,'fixed-example',{'targeted':False,'verification':{'status':'verified_linf_constraints'}})
     assert m['baseline_clean']['accuracy']==.5 and m['defended_clean']['accuracy']==1
     assert m['baseline_clean']['macro_f1']==.1
     assert m['baseline_asr']==1 and m['defended_asr']==0 and m['baseline_shared_asr']==1
     assert m['fixed_transitions']['recovery_rate']==1 and m['fixed_transitions']['preservation_rate'] is None
     rows=[dict(true_class=0,baseline_clean=1,defended_clean=1,baseline_fixed=1,defended_fixed=1)]
-    m=summarize(rows,'fixed-example',{'targeted':False})
+    m=summarize(rows,'fixed-example',{'targeted':False,'verification':{'status':'verified_linf_constraints'}})
     assert m['baseline_asr'] is None and m['shared_clean_correct_count']==0
     assert summarize(rows,'fixed-example')['asr_available'] is False
 

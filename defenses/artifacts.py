@@ -38,7 +38,7 @@ def complete(run):
         raise FileExistsError('Completed artifact is immutable')
     write_json(run/'status.json',{'state':'completed','completed_utc':now()})
     write_json(run/'run_manifest.json',{'schema':SCHEMA,'sha256':{
-        p.name:file_digest(p) for p in sorted(run.iterdir()) if p.is_file()}})
+        p.relative_to(run).as_posix():file_digest(p) for p in sorted(run.rglob('*')) if p.is_file()}})
 
 
 def verify(run, kind=None, research=False):
@@ -52,10 +52,12 @@ def verify(run, kind=None, research=False):
             or json.loads((run/'status.json').read_text())['state'] != 'completed'):
         raise ValueError('Incomplete, synthetic research or foreign Stage 6 artifact')
     needed = REQUIRED[cfg['kind']] | {'config.json','status.json'}
+    if cfg.get('metrics_version',1)>=2 and cfg.get('mode')=='fixed-example':
+        needed |= {'perturbation_verification.json'}
     if not needed <= manifest['sha256'].keys():
         raise ValueError('Missing required artifacts')
     for name, digest in manifest['sha256'].items():
-        if Path(name).name != name or file_digest(run/name) != digest:
+        if Path(name).is_absolute() or '..' in Path(name).parts or file_digest(run/name) != digest:
             raise ValueError('Artifact checksum mismatch')
     return cfg
 
@@ -67,6 +69,7 @@ def backup(run, output):
     dest.mkdir(parents=True,exist_ok=False)
     manifest = json.loads((Path(run)/'run_manifest.json').read_text())
     for name, digest in manifest['sha256'].items():
+        (dest/name).parent.mkdir(parents=True,exist_ok=True)
         atomic_save(dest/name,lambda p:shutil.copyfile(Path(run)/name,p))
         if file_digest(dest/name) != digest:
             raise ValueError('Backup checksum mismatch')

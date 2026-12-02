@@ -14,6 +14,17 @@ from defenses.artifacts import backup
 from training.storage import check_separate
 
 
+def validate_indices(selection, info):
+    try:
+        expected = info['training_metadata']['data']['index_sha256']
+        for split, key in [('train','index_sha256'),('validation','validation_index_sha256')]:
+            value = expected[split]
+            if not isinstance(value,str) or len(value)!=64 or any(c not in '0123456789abcdef' for c in value) or selection[key]!=value:
+                raise ValueError(f'Cohort {split} index differs from baseline metadata')
+    except (KeyError, TypeError) as error:
+        raise ValueError('Missing baseline frozen index metadata') from error
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     sub=p.add_subparsers(dest='job',required=True)
@@ -59,8 +70,7 @@ def main():
             for item in protected: check_separate(args.backup_root,item)
         records,selection=read_cohort(args.cohort,args.train_index,args.validation_index,args.exclusion)
         model,cfg,info=load_classifier(args.model_run,args.checkpoint,'baseline-v1',args.checkpoint_format,args.trusted_full_checkpoint)
-        if selection['index_sha256']!=info['training_metadata']['data']['index_sha256']['train']:
-            raise ValueError('Cohort train index differs from baseline metadata')
+        validate_indices(selection,info)
         info['protected_paths']=[str(v) for v in protected]
         info['index_files']={str(args.train_index):selection['index_sha256'],str(args.validation_index):selection['validation_index_sha256']}
         run=evaluate(PixelModel(model,cfg).to(args.device),dataset(args.root,records,rgb_transform(cfg)),selection,

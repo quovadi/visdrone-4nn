@@ -21,7 +21,7 @@ def ratio(n,d):
     return n/d if d else None
 
 
-def summarize(rows, mode, attack=None):
+def summarize(rows, mode, attack=None, *, version=2):
     labels = [r['true_class'] for r in rows]
     names = ['baseline_clean','defended_clean'] + (['baseline_fixed','defended_fixed'] if mode=='fixed-example' else [])
     result = {name:classification(labels,[r[name] for r in rows]) for name in names}
@@ -39,6 +39,12 @@ def summarize(rows, mode, attack=None):
         d = [r['defended_fixed']==r['true_class'] for r in rows]
         result['fixed_transitions'] = transitions(c,d)
         eligible = attack is not None and attack.get('targeted') is False
+        if version >= 2:
+            eligible = eligible and attack.get('verification',{}).get('status')=='verified_linf_constraints'
+            denominator = sum(x and not y for x,y in zip(a,c))
+            numerator = sum(x and not y and z for x,y,z in zip(a,c,d))
+            result['attack_recovery'] = {'numerator':numerator,'denominator':denominator,'rate':ratio(numerator,denominator)}
+            result['perturbation_verification'] = attack.get('verification',{'status':'arbitrary_fixed_transformation'}) if attack else {'status':'arbitrary_fixed_transformation'}
         result['asr_available'] = eligible
         result['baseline_asr'] = ratio(sum(x and not y for x,y in zip(a,c)),sum(a)) if eligible else None
         result['defended_asr'] = ratio(sum(x and not y for x,y in zip(b,d)),sum(b)) if eligible else None
