@@ -196,3 +196,174 @@ Repeated full-bundle verification costs disk I/O; no clean prediction cache or
 shared clean tensor store is introduced. GPU runtime/memory/determinism, actual
 2079-image crop matches and all real baseline checkpoints require manual preflight.
 Prior Stage5 workflow issues remain unrelated and unchanged.
+
+## Follow-up: cross-configuration prediction invariants
+
+Screening execution checks every newly evaluated AND explicitly reused run against
+one ordered signature: `(sample_id,true_class,baseline_clean,baseline_fixed)`.
+read_screening repeats this check independently across all15 entries. Identity
+additionally requires baseline_clean==defended_clean AND
+baseline_fixed==defended_fixed for EVERY object. Equal accuracy/macro-F1 is
+insufficient. Inconsistent individually valid artifacts are rejected, and no new
+screening inventory is published for a failed execution. Model forwards still run
+for each configuration; this is comparison of results, not prediction caching.
+
+### Separate external check against completed clean screening
+
+The existing clean60 evaluations are not auto-reused or modified. Before accepting
+a real fixed screening, independently compare its ordered clean columns with the
+corresponding completed clean run for the SAME checkpoint, subset, defense record
+(including recorded codec/library settings). Supply an explicit JSON list of clean
+run directories; no discovery or replacement is performed:
+
+```bash
+# clean-runs.json: ["/kaggle/input/clean-results/stage6/evaluations/UUID", ...]
+python - "$OUT/stage6/screenings/SCREENING_UUID" /kaggle/working/clean-runs.json <<'PY'
+import json,sys
+from pathlib import Path
+from defenses.screening import read_screening
+from defenses.results import read_results
+inventory,_=read_screening(sys.argv[1])
+clean=[read_results(Path(p)) for p in json.loads(Path(sys.argv[2]).read_text())]
+for entry in inventory['evaluations']:
+    cfg,rows,_=read_results(Path(entry['run']))
+    candidates=[r for c,r,m in clean if c['mode']=='clean'
+        and c['model']['checkpoint_sha256']==cfg['model']['checkpoint_sha256']
+        and c['subset_sha256']==cfg['subset_sha256'] and c['defense']==cfg['defense']]
+    assert len(candidates)==1, 'Missing or ambiguous clean counterpart'
+    fields=('sample_id','true_class','baseline_clean','defended_clean')
+    assert [tuple(r[k] for k in fields) for r in rows]==[
+        tuple(r[k] for k in fields) for r in candidates[0]], 'Clean predictions differ'
+print('External clean-screening comparison passed')
+PY
+```
+
+This external check has NOT been executed against real Kaggle artifacts in Codex.
+If results were relocated, resolve entry paths using the explicit relocation API
+below before reading them. A library/device/protocol discrepancy needs review,
+not a silent baseline clean-prediction substitution.
+
+## Explicit portable inventory verification
+
+Original inventory.json, summary.json, config and manifests remain byte-identical.
+Their absolute paths continue to identify original artifacts. Relocation affects
+verification resolution only; returned inventory/summary retain original paths.
+There is no arbitrary-directory search and no fallback to originals when explicit
+relocation fails. Every resolved example/evaluation must match the ORIGINAL
+expected manifest SHA, and normal artifact verification still runs. UUIDs are
+not accepted as sufficient identity on their own.
+
+Option A: copy complete required bundles preserving kind/UUID layout. For example,
+copy the screening, referenced generated-examples (or legacy examples) and all15
+referenced evaluations into `/kaggle/input/copied-results/stage6/...`. Then:
+
+```bash
+python -m defenses verify-screening \
+  /kaggle/input/copied-results/stage6/screenings/SCREENING_UUID \
+  --relocated-root /kaggle/input/copied-results
+```
+
+API (research=False is ONLY for explicitly synthetic test bundles):
+
+```python
+from defenses.screening import read_screening
+inventory, summary = read_screening(
+    '/kaggle/input/copied-results/stage6/screenings/SCREENING_UUID',
+    relocated_root='/kaggle/input/copied-results')
+```
+
+Option B: supply an exact JSON path mapping for EVERY referenced example and
+evaluation, useful when copies do not preserve layout. Mapping keys and values
+must be absolute artifact-directory paths with no `..`; duplicate JSON keys,
+aliasing destinations/sources and unsafe paths are rejected. The root option
+also rejects symlink escapes. Root and mapping options are mutually exclusive.
+
+```json
+{
+  "/kaggle/working/fixed-screening/stage6/generated-examples/EXAMPLE_UUID": "/kaggle/input/archive/examples-copy",
+  "/kaggle/working/fixed-screening/stage6/evaluations/EVAL_UUID": "/kaggle/input/archive/evaluation-copy"
+}
+```
+
+The shown mapping is abbreviated: include ALL15 evaluation paths in the actual file.
+
+```bash
+python -m defenses verify-screening /kaggle/input/archive/screening-copy \
+  --path-map /kaggle/working/artifact-path-map.json
+```
+
+```python
+from defenses.screening import read_path_mapping, read_screening, resolve_artifact
+mapping = read_path_mapping('/kaggle/working/artifact-path-map.json')
+inventory, summary = read_screening('/kaggle/input/archive/screening-copy', path_map=mapping)
+entry = inventory['evaluations'][0]
+resolved = resolve_artifact(entry['run'], entry['manifest_sha256'], path_map=mapping)
+```
+
+Without either option, legacy absolute-path inventories retain their original
+behavior. Copying is under user control; all required tensor shards must be copied,
+not just the example manifest. Copying preserves manifests and does not change
+producer provenance. Portable verification does not relax execution's strict
+code/metadata checks for reusing evaluations in a NEW screening.
+
+## Semantic finalization before publication
+
+Producer finalization now checks recorded sample count and norm count against the
+frozen cohort, then invokes the SAME semantic validator used by ShardedExamples
+while status is still running and no completed manifest exists. This validates
+all metadata, ordered IDs/seeds, exact shard count/boundaries/coverage, RGB and
+per-object norms. Publication rehashes and compares against the files just
+validated before marking completed, then publishes those verified digests plus
+completed status. Files changing after semantic verification cause failure.
+
+A semantic/count/metadata failure keeps committed shards and failed status but
+publishes no completed manifest. Old completed bundles are never rewritten;
+public readers still reject any invalid/corrupt completed bundle. The CLI's
+post-completion reader is an additional independent read check, not the first
+semantic validation. Atomic per-file publication is not a filesystem-wide
+transaction, a signature, or a reservation/lock against concurrent external writers.
+
+## Actual logical disk read passes (no performance shortcut)
+
+Integrity checks are retained. For the common case of aligned generation and
+evaluation batch boundaries, a new generated bundle is read as follows:
+
+- Before publication: one full digest pass to collect staged digests; semantic
+  validation performs another digest pass plus a torch.load pass; publication
+  rehashes once to bind the validated files (four logical shard-byte passes).
+- CLI post-completion ShardedExamples: manifest verification digest pass, per-shard
+  digest pass and torch.load semantic pass (three more).
+- read_examples dispatch for screening/evaluation: outer verify digest pass,
+  constructor verify digest pass, per-shard digest pass and tensor semantic load
+  (four). These checks are repeated for each defense.
+- Evaluation streaming: hash each loaded shard plus torch.load it (two aligned
+  passes). If multiple requested batches share a cached shard, each request still
+  hashes its file; mismatched batch boundaries can increase these logical reads.
+- A15-defense screen therefore has approximately `4 + 15*(4+2) = 94` logical full
+  shard-byte passes, about219GiB of logical reads for a2.33GiB paired payload,
+  excluding generation, standalone verify-examples, inventory verification and
+  small prediction/metadata files. This is a read-count estimate, NOT measured
+  physical I/O or runtime: OS/filesystem caches may serve repeated reads.
+- read_screening verifies the example manifest AND all its file checksums (one
+  more full digest pass), then verifies every evaluation and recomputes metrics
+  and cross-configuration signatures. It does not reload RGB for model inference.
+
+CPU norm checks also traverse decoded tensors in memory. No full-tensor cache,
+clean-prediction cache, or evaluator redesign is introduced here. Profile actual
+Kaggle read/compute time on ONE scenario before scheduling a full matrix; any
+future optimization must preserve the identity/semantic checks explicitly.
+
+## First real preflight after this follow-up
+
+Use the explicit paths, frozen identity assertions and Nano FGSM4/255 commands
+above. Verify the generated bundle and Identity first, then execute screen-fixed
+and verify-screening. Run the separate external clean comparison before accepting
+the scenario. If copying to a Kaggle Dataset, repeat verify-screening with
+--relocated-root or --path-map. No new cohort, attack scenario, preprocessing grid,
+metric definition or baseline checkpoint is introduced by this follow-up.
+
+Timing caveat: performance.json runtime_seconds is recorded before final semantic
+publication checks. It measures generation/shard writes and source integrity
+checks, not end-to-end CLI time including finalization and post-completion reader.
+Use external wall timing for a real Kaggle I/O profile; no GPU/real-data timing
+claims are made from the CPU tests.

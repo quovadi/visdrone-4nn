@@ -39,12 +39,17 @@ def create(output, kind, config):
     return run
 
 
-def complete(run):
+def complete(run, *, validated_files=None):
     if (run/'run_manifest.json').exists():
         raise FileExistsError('Completed artifact is immutable')
+    if validated_files is not None and json.loads((run/'status.json').read_text())['state']!='running':
+        raise ValueError('Validated publication requires running status')
+    files={p.relative_to(run).as_posix():file_digest(p) for p in sorted(run.rglob('*')) if p.is_file()}
+    if validated_files is not None and {k:v for k,v in files.items() if k!='status.json'} != {k:v for k,v in validated_files.items() if k!='status.json'}:
+        raise ValueError('Artifact changed after final semantic verification')
     write_json(run/'status.json',{'state':'completed','completed_utc':now()})
-    write_json(run/'run_manifest.json',{'schema':SCHEMA,'sha256':{
-        p.relative_to(run).as_posix():file_digest(p) for p in sorted(run.rglob('*')) if p.is_file()}})
+    files['status.json']=file_digest(run/'status.json')
+    write_json(run/'run_manifest.json',{'schema':SCHEMA,'sha256':files})
 
 
 def verify(run, kind=None, research=False):

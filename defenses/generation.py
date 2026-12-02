@@ -10,7 +10,7 @@ from torch.utils.data import DataLoader
 from attacks.core import AttackConfig, generate, check_bounds, evaluation_mode
 from attacks.data import canonical_hash
 from attacks.preprocessing import PixelModel
-from defenses.artifacts import create, complete, verify, now
+from defenses.artifacts import create, complete, verify, now, REQUIRED, SCHEMA
 from defenses.preprocessing import validate_rgb
 from defenses.examples import validate_attack
 from defenses.evaluation import snapshot_state
@@ -105,7 +105,10 @@ def generate_examples(model, data, subset, info, attack, output, batch_size=8, h
         write_json(run/'attack.json',verified)
         write_json(run/'performance.json',{'runtime_seconds':time.perf_counter()-start,
             'classifier_state_before':before,'classifier_state_after':tensor_digest(model.state_dict()),'gradients_unchanged':True})
-        complete(run)
+        if offset!=subset['size'] or len(distances)!=subset['size']:
+            raise ValueError('Final recorded sample/norm count differs from frozen cohort')
+        validated_files=validate_staged_bundle(run,subset,info['checkpoint_sha256'])
+        complete(run,validated_files=validated_files)
     except BaseException as error:
         model.load_state_dict(state)
         for name,p in model.named_parameters():
@@ -119,9 +122,12 @@ def generate_examples(model, data, subset, info, attack, output, batch_size=8, h
 class ShardedExamples:
     """One cached shard, plus requested batch; validate all shards without retaining them."""
     def __init__(self,run,subset,checkpoint_sha,research=True):
-        self.run=Path(run)
-        self.cfg=verify(run,'generated-examples',research)
-        self.manifest=json.loads((self.run/'run_manifest.json').read_text())['sha256']
+        cfg=verify(run,'generated-examples',research)
+        manifest=json.loads((Path(run)/'run_manifest.json').read_text())['sha256']
+        self._validate(run,subset,checkpoint_sha,cfg,manifest)
+
+    def _validate(self,run,subset,checkpoint_sha,cfg,manifest):
+        self.run=Path(run);self.cfg=cfg;self.manifest=manifest
         saved=json.loads((self.run/'subset.json').read_text())
         if (self.cfg['samples']!=subset['size'] or self.cfg['sample_order_sha256']!=canonical_hash([o['sample_id'] for o in subset['objects']])):
             raise ValueError('Generated sample count/order mismatch')
@@ -142,7 +148,8 @@ class ShardedExamples:
         if {k:v for k,v in self.attack.items() if k!='verification'}!=params:raise ValueError('Attack metadata mismatch')
         index=json.loads((self.run/'shards.json').read_text())
         self.shards=index['shards'];self.cache=None;self.cache_index=None
-        if index['layout']!=LAYOUT or index['samples']!=subset['size'] or not self.shards:
+        if (index['layout']!=LAYOUT or index['samples']!=subset['size']
+                or len(self.shards)!=(subset['size']+self.cfg['batch_size']-1)//self.cfg['batch_size']):
             raise ValueError('Incomplete shard coverage')
         names=[f'tensors/batch-{i:07d}.pt' for i in range(len(self.shards))]
         if [s['path'] for s in self.shards]!=names or sorted(k for k in self.manifest if k.startswith('tensors/'))!=names or sorted(p.relative_to(self.run).as_posix() for p in (self.run/'tensors').iterdir())!=names:
@@ -186,3 +193,18 @@ class ShardedExamples:
                 if file_digest(self.run/s['path'])!=self.manifest[s['path']]:raise ValueError('Cached tensor shard changed')
             for key in result:result[key].append(self.cache[key][lo-s['offset']:hi-s['offset']])
         return {key:torch.cat(values) for key,values in result.items()}
+
+
+def validate_staged_bundle(run,subset,checkpoint_sha):
+    """Use the reader's SAME semantic checks while status is still running."""
+    run=Path(run)
+    if (run/'run_manifest.json').exists() or json.loads((run/'status.json').read_text())['state']!='running':
+        raise ValueError('Finalization requires an unpublished running bundle')
+    cfg=json.loads((run/'config.json').read_text())
+    if cfg['schema']!=SCHEMA or cfg['kind']!='generated-examples':raise ValueError('Invalid staged bundle metadata')
+    files={p.relative_to(run).as_posix():file_digest(p) for p in sorted(run.rglob('*')) if p.is_file()}
+    if not (REQUIRED['generated-examples'] | {'config.json','status.json'}) <= files.keys():
+        raise ValueError('Missing staged bundle metadata')
+    validator=ShardedExamples.__new__(ShardedExamples)
+    validator._validate(run,subset,checkpoint_sha,cfg,files)
+    return files

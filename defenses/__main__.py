@@ -67,6 +67,9 @@ def main():
             job.add_argument('--reuse-runs',type=Path,nargs='*',default=[])
     screening_reader=sub.add_parser('verify-screening')
     screening_reader.add_argument('run',type=Path)
+    relocation=screening_reader.add_mutually_exclusive_group()
+    relocation.add_argument('--relocated-root',type=Path)
+    relocation.add_argument('--path-map',type=Path,help='JSON exact original artifact path -> relocated absolute artifact path')
     generated_reader=sub.add_parser('verify-examples')
     generated_reader.add_argument('run',type=Path)
     generated_reader.add_argument('--cohort',type=Path,required=True)
@@ -85,8 +88,8 @@ def main():
     elif args.job=='verify':
         print(read_results(args.run)[2])
     elif args.job=='verify-screening':
-        from defenses.screening import read_screening
-        print(read_screening(args.run)[0])
+        from defenses.screening import read_screening, read_path_mapping
+        print(read_screening(args.run,relocated_root=args.relocated_root,path_map=read_path_mapping(args.path_map) if args.path_map else None)[0])
     elif args.job=='verify-examples':
         from defenses.artifacts import verify
         from defenses.examples import read_examples
