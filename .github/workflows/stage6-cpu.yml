@@ -1,0 +1,39 @@
+name: Stage 6 CPU validation
+on:
+  push:
+    branches: [feature/defense-preprocessing]
+  pull_request:
+    branches: [feature/universal-adversarial-patch]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: stage6-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Configure matplotlib cache
+        run: echo "MPLCONFIGDIR=$RUNNER_TEMP/mpl" >> "$GITHUB_ENV"
+      - name: Install CPU dependencies (no model weights)
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch>=2.4,<3' 'torchvision>=0.19,<1'
+          python -m pip install -r requirements.txt
+      - run: python -m compileall -q defenses attacks training data tests
+      - run: python -m pytest -q
+      - run: python -m defenses.smoke --output "${{ runner.temp }}/stage6-smoke"
+      - run: python -m defenses.generation_smoke --output "${{ runner.temp }}/stage6-generation-smoke"
+      - name: Whitespace (all event types)
+        run: git diff --check 0f1462c6cd0e7cf198790f32020a013f1a198d3f...HEAD
