@@ -1,0 +1,75 @@
+"""Versioned Stage 6 bundles; reuse atomic writes and published SHA primitives."""
+import importlib.metadata
+import re
+import json
+from pathlib import Path
+import shutil
+import uuid
+from attacks.patch_io import now, write_csv
+from attacks.evaluation import code_provenance
+from training.checkpoint import write_json, atomic_save
+from training.consistency import file_digest
+from training.storage import check_separate
+
+SCHEMA = 'visdrone-defense-v1'
+REQUIRED = {'cohorts': {'subset.json'}, 'examples': {'subset.json','examples.pt','attack.json'},
+    'evaluations': {'defense.json','subset.json','predictions.csv','metrics.json',
+                    'per_class_metrics.csv','performance.json'}}
+
+
+def create(output, kind, config):
+    output = Path(output).resolve()
+    for parent in (output,*output.parents):
+        if (parent/'run_manifest.json').exists() or (parent/'commit.json').exists():
+            raise ValueError('Cannot write inside a published experiment')
+    run = output/'stage6'/kind/uuid.uuid4().hex
+    run.mkdir(parents=True,exist_ok=False)
+    provenance = code_provenance()
+    provenance['versions'].update({name:importlib.metadata.version(name) for name in ('numpy','Pillow')})
+    provenance['defense_source_sha256'] = {p.name:file_digest(p) for p in sorted(Path(__file__).parent.glob('*.py'))}
+    write_json(run/'config.json',{**config,'schema':SCHEMA,'kind':kind,'run_id':run.name,
+                                 'started_utc':now(),'provenance':provenance})
+    write_json(run/'status.json',{'state':'running'})
+    return run
+
+
+def complete(run):
+    if (run/'run_manifest.json').exists():
+        raise FileExistsError('Completed artifact is immutable')
+    write_json(run/'status.json',{'state':'completed','completed_utc':now()})
+    write_json(run/'run_manifest.json',{'schema':SCHEMA,'sha256':{
+        p.name:file_digest(p) for p in sorted(run.iterdir()) if p.is_file()}})
+
+
+def verify(run, kind=None, research=False):
+    run = Path(run)
+    cfg = json.loads((run/'config.json').read_text())
+    manifest = json.loads((run/'run_manifest.json').read_text())
+    if (not re.fullmatch(r'[0-9a-f]{32}',cfg['run_id'])
+            or type(cfg.get('synthetic')) is not bool or cfg['schema'] != SCHEMA or manifest['schema'] != SCHEMA or cfg['kind'] not in REQUIRED
+            or kind is not None and cfg['kind'] != kind
+            or research and cfg.get('synthetic',False)
+            or json.loads((run/'status.json').read_text())['state'] != 'completed'):
+        raise ValueError('Incomplete, synthetic research or foreign Stage 6 artifact')
+    needed = REQUIRED[cfg['kind']] | {'config.json','status.json'}
+    if not needed <= manifest['sha256'].keys():
+        raise ValueError('Missing required artifacts')
+    for name, digest in manifest['sha256'].items():
+        if Path(name).name != name or file_digest(run/name) != digest:
+            raise ValueError('Artifact checksum mismatch')
+    return cfg
+
+
+def backup(run, output):
+    cfg = verify(run)
+    check_separate(run,output)
+    dest = Path(output)/'stage6'/cfg['kind']/cfg['run_id']
+    dest.mkdir(parents=True,exist_ok=False)
+    manifest = json.loads((Path(run)/'run_manifest.json').read_text())
+    for name, digest in manifest['sha256'].items():
+        atomic_save(dest/name,lambda p:shutil.copyfile(Path(run)/name,p))
+        if file_digest(dest/name) != digest:
+            raise ValueError('Backup checksum mismatch')
+    atomic_save(dest/'run_manifest.json',lambda p:shutil.copyfile(Path(run)/'run_manifest.json',p))
+    verify(dest)
+    return dest
