@@ -67,7 +67,12 @@ def import_examples(tensor_file, cohort, output, attack=None):
 
 
 def read_examples(run, subset, checkpoint_sha, research=True):
-    verify(run,'examples',research)
+    cfg = verify(run,research=research)
+    if cfg['kind']=='generated-examples':
+        from defenses.generation import ShardedExamples
+        reader=ShardedExamples(run,subset,checkpoint_sha,research)
+        return reader,reader.attack
+    if cfg['kind']!='examples':raise ValueError('Unsupported fixed-example layout')
     if json.loads((Path(run)/'subset.json').read_text()) != subset:
         raise ValueError('Fixed examples belong to another cohort')
     attack = json.loads((Path(run)/'attack.json').read_text())

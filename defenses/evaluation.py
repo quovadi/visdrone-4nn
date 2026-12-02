@@ -35,13 +35,14 @@ def evaluate(model, data, subset, info, defense, output, batch_size=8, mode='cle
     device = next(model.parameters()).device
     if any(p.is_floating_point() and p.dtype != torch.float32 for p in model.state_dict().values()):
         raise ValueError('FP32 model required')
+    example_sha=file_digest(Path(examples)/'run_manifest.json') if examples else None
     fixed, attack = read_examples(examples,subset,info['checkpoint_sha256'],not info.get('synthetic',False)) if examples else (None,None)
     state = snapshot_state(model)
     before = tensor_digest(state)
     run = create(output,'evaluations',{'synthetic':info.get('synthetic',False),'model':info,'mode':mode,
         'defense':defense.record(),'subset_sha256':subset['subset_sha256'],'index_sha256':subset['index_sha256'],
         'device':str(device),'precision':'fp32','batch_size':batch_size,'attack':attack,'metrics_version':2,'prediction_layout':'chunks-v1',
-        'example_manifest_sha256':file_digest(Path(examples)/'run_manifest.json') if examples else None})
+        'example_manifest_sha256':example_sha})
     write_json(run/'subset.json',subset)
     write_json(run/'defense.json',defense.record())
     if mode=='fixed-example':
@@ -57,14 +58,16 @@ def evaluate(model, data, subset, info, defense, output, batch_size=8, mode='cle
                 objects = subset['objects'][offset:offset+len(labels)]
                 if labels.tolist() != [o['label'] for o in objects]:
                     raise ValueError('Dataset labels differ from cohort')
-                if fixed is not None and not torch.equal(rgb,fixed['clean'][offset:offset+len(labels)]):
+                pair = fixed.batch(offset,len(labels)) if fixed is not None and hasattr(fixed,'batch') else (
+                    {k:fixed[k][offset:offset+len(labels)] for k in ('clean','fixed')} if fixed is not None else None)
+                if pair is not None and not torch.equal(rgb,pair['clean']):
                     raise ValueError('Precomputed clean RGB does not match current geometry/crops')
                 rgb = rgb.to(device)
                 validate_rgb(rgb)
                 if rgb.shape[1:] != (3,224,224):
                     raise ValueError('Expected existing 224x224 evaluation geometry')
                 values = {}
-                inputs = [('clean',rgb)] + ([('fixed',fixed['fixed'][offset:offset+len(labels)].to(device))] if fixed else [])
+                inputs = [('clean',rgb)] + ([('fixed',pair['fixed'].to(device))] if pair is not None else [])
                 for name,x in inputs:
                     logits = model(x)
                     sync(); start = time.perf_counter()
@@ -90,6 +93,8 @@ def evaluate(model, data, subset, info, defense, output, batch_size=8, mode='cle
             raise ValueError('Classifier parameters/buffers mutated; original state restored')
         if file_digest(Path(info['checkpoint'])) != info['checkpoint_sha256']:
             raise ValueError('Checkpoint changed')
+        if examples and file_digest(Path(examples)/'run_manifest.json')!=example_sha:
+            raise ValueError('Fixed example manifest changed during evaluation')
         for path, digest in info.get('index_files',{}).items():
             if file_digest(Path(path)) != digest:
                 raise ValueError('Frozen index changed during evaluation')

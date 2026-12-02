@@ -251,3 +251,10 @@ new Stage 6 expression error. Repository-owner Actions/billing intervention is
 not evidenced by these diagnostics; only workflow validation errors are confirmed.
 The new remote execution status is reported in PR #8 after pushing, not inferred
 from successful local tests.
+
+## Stage 6.1f: generated fixed examples
+
+See [fixed-example production and screening](fixed_example_production.md) for the
+new streaming producer/reader, sequential15-defense screening, strict explicit
+reuse, disk preflight, reference identities and exact Kaggle commands. Existing
+monolithic import and evaluation remain supported.

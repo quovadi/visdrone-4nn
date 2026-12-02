@@ -12,9 +12,17 @@ from training.consistency import file_digest
 from training.storage import check_separate
 
 SCHEMA = 'visdrone-defense-v1'
-REQUIRED = {'cohorts': {'subset.json'}, 'examples': {'subset.json','examples.pt','attack.json'},
+REQUIRED = {'generated-examples': {'subset.json','shards.json','attack.json','performance.json','diagnostics.jsonl'},
+    'screenings': {'inventory.json','summary.json'}, 'cohorts': {'subset.json'}, 'examples': {'subset.json','examples.pt','attack.json'},
     'evaluations': {'defense.json','subset.json','predictions.csv','metrics.json',
                     'per_class_metrics.csv','performance.json'}}
+
+
+def current_provenance():
+    provenance = code_provenance()
+    provenance['versions'].update({name:importlib.metadata.version(name) for name in ('numpy','Pillow')})
+    provenance['defense_source_sha256'] = {p.name:file_digest(p) for p in sorted(Path(__file__).parent.glob('*.py'))}
+    return provenance
 
 
 def create(output, kind, config):
@@ -24,9 +32,7 @@ def create(output, kind, config):
             raise ValueError('Cannot write inside a published experiment')
     run = output/'stage6'/kind/uuid.uuid4().hex
     run.mkdir(parents=True,exist_ok=False)
-    provenance = code_provenance()
-    provenance['versions'].update({name:importlib.metadata.version(name) for name in ('numpy','Pillow')})
-    provenance['defense_source_sha256'] = {p.name:file_digest(p) for p in sorted(Path(__file__).parent.glob('*.py'))}
+    provenance = current_provenance()
     write_json(run/'config.json',{**config,'schema':SCHEMA,'kind':kind,'run_id':run.name,
                                  'started_utc':now(),'provenance':provenance})
     write_json(run/'status.json',{'state':'running'})
