@@ -64,6 +64,7 @@ def main():
             job.add_argument('--disk-headroom-mib',type=int,default=1024)
         else:
             job.add_argument('--examples',type=Path,required=True)
+            job.add_argument('--defenses-json',type=Path,help='JSON list of unique existing grid configurations; Identity first')
             job.add_argument('--reuse-runs',type=Path,nargs='*',default=[])
     screening_reader=sub.add_parser('verify-screening')
     screening_reader.add_argument('run',type=Path)
@@ -93,7 +94,8 @@ def main():
     elif args.job=='verify-examples':
         from defenses.artifacts import verify
         from defenses.examples import read_examples
-        verify(args.cohort,'cohorts',research=True)
+        cohort_cfg=verify(args.cohort,research=True)
+        if cohort_cfg['kind'] not in ('cohorts','validation-cohorts'):raise ValueError('Unsupported cohort type')
         _,attack=read_examples(args.run,json.loads((args.cohort/'subset.json').read_text()),args.checkpoint_sha256)
         print(attack)
     else:
@@ -123,7 +125,7 @@ def main():
             return
         if args.job=='screen-fixed':
             from defenses.screening import screen
-            print(screen(pixels,crops,selection,info,args.examples,args.output,args.batch_size,args.reuse_runs))
+            print(screen(pixels,crops,selection,info,args.examples,args.output,args.batch_size,args.reuse_runs,defenses=[Defense(**d) for d in json.loads(args.defenses_json.read_text())] if args.defenses_json else None))
             return
         run=evaluate(pixels,crops,selection,
             info,Defense(**json.loads(args.defense.read_text())),args.output,args.batch_size,args.mode,args.examples)

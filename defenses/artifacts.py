@@ -12,7 +12,7 @@ from training.consistency import file_digest
 from training.storage import check_separate
 
 SCHEMA = 'visdrone-defense-v1'
-REQUIRED = {'generated-examples': {'subset.json','shards.json','attack.json','performance.json','diagnostics.jsonl'},
+REQUIRED = {'validation-cohorts': {'subset.json'}, 'square-comparisons': {'comparison.csv','agreement.json'}, 'generated-examples': {'subset.json','shards.json','attack.json','performance.json','diagnostics.jsonl'},
     'screenings': {'inventory.json','summary.json'}, 'cohorts': {'subset.json'}, 'examples': {'subset.json','examples.pt','attack.json'},
     'evaluations': {'defense.json','subset.json','predictions.csv','metrics.json',
                     'per_class_metrics.csv','performance.json'}}

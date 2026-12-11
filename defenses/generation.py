@@ -1,4 +1,5 @@
 """Non-adaptive FGSM/PGD producer and bounded-memory paired-RGB reader."""
+from contextlib import nullcontext
 from dataclasses import asdict
 import math
 import json
@@ -9,6 +10,8 @@ import torch
 from torch.utils.data import DataLoader
 from attacks.core import AttackConfig, generate, check_bounds, evaluation_mode
 from attacks.data import canonical_hash
+from attacks.square import SquareConfig, generate_square
+from defenses.square_support import COHORT, square_precision, square_records, validate_square_records
 from attacks.preprocessing import PixelModel
 from defenses.artifacts import create, complete, verify, now, REQUIRED, SCHEMA
 from defenses.preprocessing import validate_rgb
@@ -36,13 +39,18 @@ def disk_requirement(samples, batch_size, headroom_bytes=1024**3):
 def generate_examples(model, data, subset, info, attack, output, batch_size=8, headroom_bytes=1024**3):
     if not isinstance(model,PixelModel):
         raise ValueError('Producer requires original undefended PixelModel')
-    if not isinstance(attack,AttackConfig) or type(batch_size) is not int or batch_size<1:
+    if not isinstance(attack,(AttackConfig,SquareConfig)) or type(batch_size) is not int or batch_size<1:
         raise ValueError('AttackConfig and positive batch size required')
     if info.get('variant')!='baseline-v1' and not info.get('synthetic',False):
         raise ValueError('Only baseline-v1 production supported')
+    square=isinstance(attack,SquareConfig)
+    if square:
+        if subset.get('cohort_type')!=COHORT or any(not o['image'].startswith('VisDrone2019-DET-val/images/') for o in subset['objects']):raise ValueError('Square requires an explicit validation-reproduction cohort')
+        if not info.get('synthetic',False) and (attack!=SquareConfig(4/255,1500,.05,42) or batch_size!=8 or subset['size']!=256):
+            raise ValueError('Stage 6.4 requires historical Square protocol and 256 objects')
     # Reuse existing protocol validation before creating any run.
     metadata = {**attack.parameters(),'checkpoint_sha256':info['checkpoint_sha256'],
-                'producer_provenance':{'implementation':'attacks.core.generate','seed_derivation':SEEDS}}
+                'producer_provenance':{'implementation':'attacks.square.generate_square' if square else 'attacks.core.generate','seed_derivation':SEEDS}}
     validate_attack({'clean':torch.zeros(1,3,1,1),'fixed':torch.zeros(1,3,1,1)},metadata)
     objects=subset['objects']
     if (canonical_hash(objects)!=subset['subset_sha256'] or len(data)!=subset['size'] or len(objects)!=len(data)
@@ -72,13 +80,14 @@ def generate_examples(model, data, subset, info, attack, output, batch_size=8, h
         'precision':'fp32','subset_sha256':subset['subset_sha256'],'index_sha256':subset['index_sha256'],
         'validation_index_sha256':subset['validation_index_sha256'],'exclusion_sha256':subset['exclusion_sha256'],
         'samples':len(objects),'sample_order_sha256':canonical_hash([o['sample_id'] for o in objects]),
+        'reproduction':square,**({'tf32':False,'cohort_type':COHORT,'data_config':info.get('rgb_data_config',info.get('training_metadata',{}).get('preprocessing',{}).get('data_config'))} if square else {}),
         'disk_preflight_bytes':required,'headroom_bytes':headroom_bytes})
     write_json(run/'subset.json',subset)
     (run/'tensors').mkdir()
     shards=[];distances=[];offset=0
     start=time.perf_counter()
     try:
-        with (run/'diagnostics.jsonl').open('x') as log, evaluation_mode(model), torch.autocast(device_type=device.type,enabled=False):
+        with (square_precision() if square else nullcontext()), (run/'diagnostics.jsonl').open('x') as log, evaluation_mode(model), torch.autocast(device_type=device.type,enabled=False):
             for rgb,labels in DataLoader(data,batch_size=batch_size,shuffle=False):
                 identities=objects[offset:offset+len(rgb)]
                 if labels.tolist()!=[o['label'] for o in identities]: raise ValueError('Dataset labels changed')
@@ -87,11 +96,23 @@ def generate_examples(model, data, subset, info, attack, output, batch_size=8, h
                 seeds=[sample_seed(attack.seed,o['sample_id']) for o in identities]
                 def diagnostic(event):
                     log.write(json.dumps({'offset':offset,'sample_ids':[o['sample_id'] for o in identities],**event})+'\n');log.flush()
-                fixed=generate(model,rgb.to(device),labels.to(device),attack,sample_seeds=seeds,diagnostic=diagnostic).cpu()
+                result=None
+                if square:
+                    if seeds!=[o['attack_seed'] for o in identities]:raise ValueError('Historical Square seeds differ')
+                    def scores(batch):
+                        logits=model(batch)
+                        if logits.shape!=(len(batch),10):raise ValueError('Expected ten-class score oracle')
+                        return logits
+                    result=generate_square(scores,rgb.to(device),labels.to(device),attack,sample_seeds=seeds,diagnostic=diagnostic)
+                    fixed=result['images'].cpu()
+                else:
+                    fixed=generate(model,rgb.to(device),labels.to(device),attack,sample_seeds=seeds,diagnostic=diagnostic).cpu()
                 norms=check_bounds(rgb,fixed,attack.epsilon)
                 name=f'tensors/batch-{len(shards):07d}.pt'
                 payload={'offset':offset,'sample_ids':[o['sample_id'] for o in identities],
                          'sample_seeds':seeds,'clean':rgb,'fixed':fixed}
+                if square:
+                    payload['square_queries']=square_records(result,identities,labels,seeds)
                 atomic_save(run/name,lambda p:torch.save(payload,p))
                 shards.append({'path':name,'offset':offset,'count':len(rgb),'sample_ids':payload['sample_ids']})
                 distances.extend(norms.tolist());offset+=len(rgb)
@@ -142,7 +163,17 @@ class ShardedExamples:
             raise ValueError('Invalid generated source/batch size')
         self.attack=json.loads((self.run/'attack.json').read_text())
         params=self.cfg['attack']
-        expected=AttackConfig(params['name'],params['epsilon'],params['steps'],params['seed']).parameters()
+        square=params['name']=='square'
+        if square:
+            if self.cfg.get('cohort_type')!=COHORT or subset.get('cohort_type')!=COHORT or self.cfg.get('tf32') is not False or self.cfg.get('reproduction') is not True:
+                raise ValueError('Square reproduction metadata mismatch')
+            if not isinstance(self.cfg.get('data_config'),dict) or tuple(self.cfg['data_config'].get('input_size',[]))!=(3,224,224):
+                raise ValueError('Square RGB geometry metadata missing')
+            expected=SquareConfig(params['epsilon'],params['max_queries'],params['p_init'],params['seed']).parameters()
+            if not self.cfg['synthetic'] and (expected!=SquareConfig(4/255,1500,.05,42).parameters() or self.cfg['batch_size']!=8 or subset['size']!=256):
+                raise ValueError('Square research protocol mismatch')
+        else:
+            expected=AttackConfig(params['name'],params['epsilon'],params['steps'],params['seed']).parameters()
         if any(params.get(k)!=v for k,v in expected.items()) or params['checkpoint_sha256']!=checkpoint_sha:
             raise ValueError('Invalid generated attack configuration')
         if {k:v for k,v in self.attack.items() if k!='verification'}!=params:raise ValueError('Attack metadata mismatch')
@@ -154,7 +185,7 @@ class ShardedExamples:
         names=[f'tensors/batch-{i:07d}.pt' for i in range(len(self.shards))]
         if [s['path'] for s in self.shards]!=names or sorted(k for k in self.manifest if k.startswith('tensors/'))!=names or sorted(p.relative_to(self.run).as_posix() for p in (self.run/'tensors').iterdir())!=names:
             raise ValueError('Missing, duplicate or extra tensor shards')
-        offset=0;norms=[]
+        offset=0;norms=[];self.square_queries=[]
         for i,s in enumerate(self.shards):
             if s['offset']!=offset or s['count']!=min(self.cfg['batch_size'],subset['size']-offset) or s['count']<=0:
                 raise ValueError('Overlapping or reordered shards')
@@ -169,6 +200,9 @@ class ShardedExamples:
                 validate_rgb(pair[key])
                 if pair[key].shape!=(s['count'],3,224,224):raise ValueError('Invalid shard tensor shape')
             derived=validate_attack(pair,params,checkpoint_sha)
+            if square:
+                validate_square_records(pair.get('square_queries',[]),subset['objects'][offset:offset+s['count']],params,derived['verification']['linf_per_example'],pair['clean'],pair['fixed'])
+                self.square_queries.extend(pair['square_queries'])
             norms.extend(derived['verification']['linf_per_example']);offset+=s['count']
         if offset!=subset['size'] or self.attack['verification']!={'status':'verified_linf_constraints','algorithm_authenticated':False,'tolerance':1e-6,'linf_per_example':norms}:
             raise ValueError('Perturbation verification/coverage mismatch')

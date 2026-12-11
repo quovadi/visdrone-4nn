@@ -1,4 +1,5 @@
 """Clean/fixed-example paired FP32 evaluation, never adaptive attacks."""
+from contextlib import nullcontext
 from dataclasses import asdict
 import json
 from pathlib import Path
@@ -8,6 +9,7 @@ from torch.utils.data import DataLoader
 from attacks.core import evaluation_mode
 from attacks.data import canonical_hash
 from defenses.preprocessing import transform, validate_rgb
+from defenses.square_support import square_precision
 from defenses.artifacts import create, complete, write_csv, now
 from defenses.examples import read_examples
 from defenses.metrics import summarize, per_class
@@ -41,6 +43,7 @@ def evaluate(model, data, subset, info, defense, output, batch_size=8, mode='cle
     before = tensor_digest(state)
     run = create(output,'evaluations',{'synthetic':info.get('synthetic',False),'model':info,'mode':mode,
         'defense':defense.record(),'subset_sha256':subset['subset_sha256'],'index_sha256':subset['index_sha256'],
+        **({'tf32':False,'query_interpretation':'original_undefended_attack_only'} if attack and attack.get('name')=='square' else {}),
         'device':str(device),'precision':'fp32','batch_size':batch_size,'attack':attack,'metrics_version':2,'prediction_layout':'chunks-v1',
         'example_manifest_sha256':example_sha})
     write_json(run/'subset.json',subset)
@@ -52,7 +55,7 @@ def evaluate(model, data, subset, info, defense, output, batch_size=8, mode='cle
     (run/'predictions').mkdir()
     sync(); started = time.perf_counter()
     try:
-        with evaluation_mode(model), torch.inference_mode(), torch.autocast(device_type=device.type,enabled=False):
+        with (square_precision() if attack and attack.get('name')=='square' else nullcontext()), evaluation_mode(model), torch.inference_mode(), torch.autocast(device_type=device.type,enabled=False):
             for rgb, labels in DataLoader(data,batch_size=batch_size,shuffle=False):
                 offset = len(rows)
                 objects = subset['objects'][offset:offset+len(labels)]

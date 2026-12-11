@@ -1,15 +1,42 @@
 """One fixed bundle, 15 defenses, explicit compatible reuse and verified inventory."""
+from dataclasses import asdict
 import re
 import json
 from pathlib import Path
 from defenses.artifacts import create, complete, current_provenance
 from defenses.examples import read_examples
 from defenses.evaluation import evaluate
-from defenses.preprocessing import GRID
+from defenses.preprocessing import GRID, Defense
 from defenses.results import read_results
 from training.checkpoint import write_json
 from training.consistency import file_digest
 from training.storage import check_separate
+
+
+def selected_grid(defenses=None):
+    values=list(GRID if defenses is None else defenses)
+    if not values or not isinstance(values[0],Defense) or values[0].name!='identity':
+        raise ValueError('Identity must be first and mandatory')
+    allowed=[asdict(d) for d in GRID]
+    keys=[]
+    for value in values:
+        if not isinstance(value,Defense) or asdict(value) not in allowed:raise ValueError('Unsupported defense configuration')
+        keys.append(json.dumps(asdict(value),sort_keys=True))
+    if len(set(keys))!=len(keys):raise ValueError('Duplicate defense configurations')
+    return values
+
+
+def recorded_grid(records):
+    selected_grid([Defense(**{k:r[k] for k in ('name','kernel_size','sigma','bits','quality')}) for r in records])
+    return records
+
+
+def summary_record(run,defense,metrics,difference=False):
+    result={'run':str(run),'defense':defense,'metrics':metrics}
+    if difference:
+        before,after=metrics['baseline_shared_asr'],metrics['defended_shared_asr']
+        result['shared_asr_difference']=None if before is None or after is None else before-after
+    return result
 
 
 def paired_signature(rows, defense, reference=None):
@@ -68,7 +95,8 @@ def resolve_artifact(original, expected_sha, *, relocated_root=None, path_map=No
     return target
 
 
-def screen(model,data,subset,info,examples,output,batch_size=8,reuse_runs=()):
+def screen(model,data,subset,info,examples,output,batch_size=8,reuse_runs=(),*,defenses=None):
+    grid=selected_grid(defenses)
     for path in (examples,info['checkpoint'],data.root,*info.get('protected_paths',[])):
         check_separate(Path(output)/'stage6'/'screenings',path)
     _,attack=read_examples(examples,subset,info['checkpoint_sha256'],not info.get('synthetic',False))
@@ -85,10 +113,11 @@ def screen(model,data,subset,info,examples,output,batch_size=8,reuse_runs=()):
         if any(cfg.get(k)!=v for k,v in expected.items()):raise ValueError('Incompatible completed screening result')
         key=json.dumps(cfg['defense'],sort_keys=True)
         if key in candidates:raise ValueError('Ambiguous duplicate completed results')
-        if cfg['defense'] not in [d.record() for d in GRID]:raise ValueError('Defense outside screening grid')
+        if cfg['defense'] not in [d.record() for d in grid]:raise ValueError('Defense outside screening grid')
         candidates[key]=Path(run)
     inventory=[];summary=[]
-    for defense in GRID:
+    difference=attack is not None and attack.get('name')=='square'
+    for defense in grid:
         key=json.dumps(defense.record(),sort_keys=True)
         reused=key in candidates
         run=candidates[key] if reused else evaluate(model,data,subset,info,defense,output,batch_size,'fixed-example',examples)
@@ -98,9 +127,9 @@ def screen(model,data,subset,info,examples,output,batch_size=8,reuse_runs=()):
         if file_digest(Path(examples)/'run_manifest.json')!=manifest_sha:raise ValueError('Example manifest changed')
         inventory.append({'run':str(run.resolve()),'manifest_sha256':file_digest(run/'run_manifest.json'),
                           'defense':defense.record(),'reused':reused})
-        summary.append({'run':str(run.resolve()),'defense':defense.record(),'metrics':metrics})
-    run=create(output,'screenings',{'synthetic':info.get('synthetic',False),'compatibility':expected})
-    write_json(run/'inventory.json',{'example_run':str(Path(examples).resolve()),'example_manifest_sha256':manifest_sha,'evaluations':inventory})
+        summary.append(summary_record(run.resolve(),defense.record(),metrics,difference))
+    run=create(output,'screenings',{'synthetic':info.get('synthetic',False),'compatibility':expected,**({'selected_grid':[d.record() for d in grid]} if defenses is not None else {}),**({'summary_shared_asr_difference':True} if difference else {})})
+    write_json(run/'inventory.json',{'example_run':str(Path(examples).resolve()),'example_manifest_sha256':manifest_sha,'evaluations':inventory,**({'selected_grid':[d.record() for d in grid]} if defenses is not None else {})})
     write_json(run/'summary.json',summary)
     complete(run)
     return run
@@ -112,7 +141,10 @@ def read_screening(run,research=True, *, relocated_root=None, path_map=None):
     cfg=verify(run,'screenings',research)
     inventory=json.loads((run/'inventory.json').read_text())
     entries=inventory['evaluations']
-    if len(entries)!=len(GRID) or [e['defense'] for e in entries]!=[d.record() for d in GRID]:
+    grid=recorded_grid(cfg['selected_grid']) if 'selected_grid' in cfg else [d.record() for d in GRID]
+    if inventory.get('selected_grid',grid)!=grid or ('selected_grid' in cfg)!=('selected_grid' in inventory):
+        raise ValueError('Selected grid metadata mismatch')
+    if len(entries)!=len(grid) or [e['defense'] for e in entries]!=grid:
         raise ValueError('Incomplete, duplicate or reordered screening inventory')
     example_path=resolve_artifact(inventory['example_run'],inventory['example_manifest_sha256'],relocated_root=relocated_root,path_map=path_map)
     verify(example_path,research=research)
@@ -125,6 +157,6 @@ def read_screening(run,research=True, *, relocated_root=None, path_map=None):
         reference=paired_signature(rows,result['defense'],reference)
         if any(result.get(k)!=v for k,v in cfg['compatibility'].items()) or result['defense']!=e['defense']:
             raise ValueError('Incompatible screening result')
-        summary.append({'run':e['run'],'defense':e['defense'],'metrics':metrics})
+        summary.append(summary_record(e['run'],e['defense'],metrics,cfg.get('summary_shared_asr_difference',False)))
     if json.loads((run/'summary.json').read_text())!=summary:raise ValueError('Screening summary differs from results')
     return inventory,summary

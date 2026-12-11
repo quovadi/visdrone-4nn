@@ -258,3 +258,10 @@ See [fixed-example production and screening](fixed_example_production.md) for th
 new streaming producer/reader, sequential15-defense screening, strict explicit
 reuse, disk preflight, reference identities and exact Kaggle commands. Existing
 monolithic import and evaluation remain supported.
+
+## Stage 6.4: Square validation reproduction
+
+See [Square preprocessing evaluation](square_preprocessing.md) for the explicit
+historical validation cohort, non-adaptive Square tensor reproduction/comparison,
+selected five-defense grid and complete Kaggle commands. The existing15-defense
+screening and train-derived defense-dev path remain defaults for earlier stages.

@@ -35,5 +35,6 @@ jobs:
       - run: python -m pytest -q
       - run: python -m defenses.smoke --output "${{ runner.temp }}/stage6-smoke"
       - run: python -m defenses.generation_smoke --output "${{ runner.temp }}/stage6-generation-smoke"
+      - run: python -m defenses.square_smoke --output "${{ runner.temp }}/stage64-square-smoke"
       - name: Whitespace (all event types)
         run: git diff --check 0f1462c6cd0e7cf198790f32020a013f1a198d3f...HEAD
