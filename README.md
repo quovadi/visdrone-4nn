@@ -763,3 +763,17 @@ subset.json (sample_id, исходная позиция, image, box, line, label
 checkpoint той же архитектуры, раздельные metadata/weights, чужой соседний manifest,
 подменённые поля объектов, пропавшие/обрезанные chunks, неверные metrics/status,
 изменённый subset и явное чтение stale partial. Протокол FGSM/PGD не менялся.
+
+## Stage 6.1: defense preprocessing infrastructure
+
+The isolated `defenses/` package provides identity, Gaussian, median, bit-depth
+and JPEG preprocessing before PixelModel normalization; train-image-level
+screening cohorts; verified clean/fixed-example evaluation; immutable results
+and local backup. Fixed examples are **not adaptive robustness**. No real
+experiments are launched automatically. See [Stage 6 documentation](docs/defense_preprocessing.md)
+for exact definitions, CLI, exclusions, metrics and Kaggle preflight.
+
+```bash
+python -m defenses.smoke --output /tmp/stage6-smoke
+python -m defenses --help
+```
