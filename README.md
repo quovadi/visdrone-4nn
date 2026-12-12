@@ -763,3 +763,13 @@ subset.json (sample_id, исходная позиция, image, box, line, label
 checkpoint той же архитектуры, раздельные metadata/weights, чужой соседний manifest,
 подменённые поля объектов, пропавшие/обрезанные chunks, неверные metrics/status,
 изменённый subset и явное чтение stale partial. Протокол FGSM/PGD не менялся.
+
+## Stage 5 full patch-transfer matrix
+
+`python -m attacks.adversarial_patch matrix` performs strict preflight, reuses the
+verified existing Nano→Nano5% result, runs only missing cells one target model at a
+time, backs up progress and exports the full48-cell report/49152 paired predictions.
+No patch/classifier training or automatic Kaggle publication is performed.
+See [matrix instructions](docs/patch_transfer_matrix.md) and the one-cell
+[Kaggle notebook](notebooks/05_patch_transfer_matrix.ipynb). The reference config
+requires the existing frozen1024 cohort and12 previously trained patches.

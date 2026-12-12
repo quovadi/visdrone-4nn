@@ -1,0 +1,101 @@
+{
+  "synthetic": false,
+  "root": "/kaggle/input/datasets/banuprasadb/visdrone-dataset/VisDrone_Dataset",
+  "validation_index": "/kaggle/input/datasets/apricot88/visdrone-data-v1-indices/validation.json",
+  "validation_index_sha256": "bc5072937c1ae9c06a83b94e49785a8958ab1ec0db6fbcd9d9b87d149bdc9aa3",
+  "subset": "/kaggle/working/stage5-transfer/subsets/1ce38cc55dee4b8695d10779988f8b35/subset.json",
+  "subset_sha256": "98d39ca77d9d17fe168f6fcda8b07090566077e2b9e3de212ae67c4d7c34103e",
+  "subset_file_sha256": "7298352a70fe9f624c780abe00536a71702fb230ad0ea8f9034c9a2d5cf2db01",
+  "samples": 1024,
+  "train_samples": 4096,
+  "train_index_sha256": "e56798c3a256aa9dad2c10137f30af119293aa3ebcb4446942c788d21e7942fc",
+  "train_subset_sha256": "44a700412d923d47612c0fa9df27f08260883a8f9317a1beedbbcadb8bd21913",
+  "device": "cuda",
+  "batch_size": 4,
+  "placement_seed": 42,
+  "kaggle_dataset": "apricot88/visdrone-stage5-patch-transfer-matrix-v1",
+  "model_datasets": {
+    "convnext_nano": "/kaggle/input/datasets/apricot88/visdrone-convnext-nano-baseline-v1",
+    "tinyvit": "/kaggle/input/datasets/apricot88/visdrone-tinyvit-baseline-v1",
+    "convnext_base": "/kaggle/input/datasets/apricot88/visdrone-convnext-base-baseline-v1",
+    "vit_base": "/kaggle/input/datasets/apricot88/visdrone-vit-base-baseline-v1"
+  },
+  "patch_datasets": [
+    {
+      "model": "convnext_nano",
+      "area": 0.05,
+      "root": "/kaggle/input/datasets/apricot88/visdrone-stage5-full-nano-patch-5pct-v1"
+    },
+    {
+      "model": "convnext_nano",
+      "area": 0.1,
+      "root": "/kaggle/input/datasets/apricot88/visdrone-stage5-full-nano-patch-10pct-v1"
+    },
+    {
+      "model": "convnext_nano",
+      "area": 0.15,
+      "root": "/kaggle/input/datasets/apricot88/visdrone-stage5-full-nano-patch-15pct-v1"
+    },
+    {
+      "model": "tinyvit",
+      "area": 0.05,
+      "root": "/kaggle/input/datasets/apricot88/visdrone-stage5-full-tinyvit-patch-5pct-v1"
+    },
+    {
+      "model": "tinyvit",
+      "area": 0.1,
+      "root": "/kaggle/input/datasets/apricot88/visdrone-stage5-full-tinyvit-patch-10pct-v1"
+    },
+    {
+      "model": "tinyvit",
+      "area": 0.15,
+      "root": "/kaggle/input/datasets/apricot88/visdrone-stage5-full-tinyvit-patch-15pct-v1"
+    },
+    {
+      "model": "convnext_base",
+      "area": 0.05,
+      "root": "/kaggle/input/datasets/apricot88/visdrone-stage5-full-base-patch-5pct-v1"
+    },
+    {
+      "model": "convnext_base",
+      "area": 0.1,
+      "root": "/kaggle/input/datasets/apricot88/visdrone-stage5-full-base-patch-10pct-v1"
+    },
+    {
+      "model": "convnext_base",
+      "area": 0.15,
+      "root": "/kaggle/input/datasets/apricot88/visdrone-stage5-full-base-patch-15pct-v1"
+    },
+    {
+      "model": "vit_base",
+      "area": 0.05,
+      "root": "/kaggle/input/datasets/apricot88/visdrone-stage5-full-vit-patch-5pct-v1"
+    },
+    {
+      "model": "vit_base",
+      "area": 0.1,
+      "root": "/kaggle/input/datasets/apricot88/visdrone-stage5-full-vit-patch-10pct-v1"
+    },
+    {
+      "model": "vit_base",
+      "area": 0.15,
+      "root": "/kaggle/input/datasets/apricot88/visdrone-stage5-full-vit-patch-15pct-v1"
+    }
+  ],
+  "required_existing": {
+    "path": "/kaggle/working/stage5-transfer/evaluations/f909227932ed42d4a3b7d78667ed6ab1",
+    "key": [
+      "convnext_nano",
+      "convnext_nano",
+      0.05
+    ],
+    "patch_sha256": "dcb828fe7b0e2181622ae193e77df4664c3784c261d4e6c322e182ffcfe66028",
+    "metrics": {
+      "clean_accuracy": 0.6708984375,
+      "adversarial_accuracy": 0.5302734375,
+      "asr": 0.2823871906841339,
+      "attack_success_count": 194,
+      "clean_correct_count": 687
+    }
+  }
+}

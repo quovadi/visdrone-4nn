@@ -36,6 +36,9 @@ def frozen_index_matches(info, split, index):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     jobs = parser.add_subparsers(dest='job',required=True)
+    matrix = jobs.add_parser('matrix',help='Preflight/reuse/resume the complete 48-cell matrix')
+    from attacks.patch_matrix import add_arguments
+    add_arguments(matrix)
     subset = jobs.add_parser('prepare-subset')
     subset.add_argument('--validation-index',type=Path,required=True)
     subset.add_argument('--square-subset',type=Path)
@@ -78,6 +81,10 @@ def main():
     summary.add_argument('--output',type=Path,required=True)
     summary.add_argument('--allow-partial',action='store_true')
     args = parser.parse_args()
+    if args.job == 'matrix':
+        from attacks.patch_matrix import execute
+        execute(args)
+        return
     if args.job == 'prepare-subset':
         protect(args.output,'subsets',[args.validation_index.parent]+([args.square_subset] if args.square_subset else []))
         print(prepare_subset(args.validation_index,args.output,args.size,args.seed,args.square_subset))
