@@ -121,13 +121,23 @@ cd /kaggle/working/visdrone-4nn-patch-defense
 python -m pip install -r requirements.txt
 
 python -m defenses.patch_cli preflight --archive /kaggle/input/datasets/apricot88/visdrone-stage5-patch-transfer-matrix-v1/results.zip
-python -m defenses.patch_cli screen --archive /kaggle/input/datasets/apricot88/visdrone-stage5-patch-transfer-matrix-v1/results.zip
+
+# Stage 1: run all 12 Identity controls and stop before active defenses.
+python -m defenses.patch_cli screen --identity-only --archive /kaggle/input/datasets/apricot88/visdrone-stage5-patch-transfer-matrix-v1/results.zip
+
+# Inspect the 12 completed evaluation bundles and the identity_complete session status.
+# Then continue the SAME session (replace SESSION_UUID with the printed session suffix):
+python -m defenses.patch_cli screen --session /kaggle/working/stage5-patch-defense/sessions/SESSION_UUID --archive /kaggle/input/datasets/apricot88/visdrone-stage5-patch-transfer-matrix-v1/results.zip
 ```
 
 The ready notebook `notebooks/06_patch_preprocessing.ipynb` has ONE executable cell
-and uses `subprocess`/`sys.executable`, with no shell `cd` in Python. Its archive
-constant can be adjusted to the actual mount. It runs preflight, screen, verify,
-backup and backup verification; publication is never automatic.
+and uses `subprocess`/`sys.executable`, with no shell `cd` in Python. It defaults
+to the staged Identity-only pass. Review all 12 Identity results before setting
+`RUN_ACTIVE_DEFENSES = True` and rerunning the cell; it then resumes the same session
+for the 168 active-defense cells. Set the archive constant to the actual mount.
+After full completion it runs verify, backup and backup verification; publication
+is never automatic. The ordinary `screen` command without `--identity-only` still
+runs the complete 180-cell experiment in one invocation.
 
 Preflight pins the archive, safely extracts into the new output's SHA-named cache,
 validates all 48 original completed cells and metrics, twelve patches, four strict
