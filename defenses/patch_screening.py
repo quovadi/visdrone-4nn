@@ -196,7 +196,7 @@ def mirror_session(session, backup):
 
 
 def screen(settings, registry, archive, output, backup, *, session=None, repeats=2000,
-           loader=classifier, archive_sha256=None, evaluator=evaluate):
+           loader=classifier, archive_sha256=None, evaluator=evaluate, identity_only=False):
     output, backup = Path(output).resolve(), Path(backup).resolve()
     protect_paths(settings, registry, archive, output, backup)
     with exclusive_lock(output / '.screen.lock'):
@@ -234,6 +234,8 @@ def screen(settings, registry, archive, output, backup, *, session=None, repeats
                         backup_bundle(saved, output)
                     same_file(local / 'run_manifest.json', entry['manifest_sha256'])
                 cells = collect(output, protocol)
+            if identity_only and any(cell['defense_index'] != 0 for cell in cells.values()):
+                raise ValueError('Identity-only mode refuses a session that already contains active-defense cells')
 
             def persist(cell):
                 backup_bundle(cell['run'], backup)
@@ -297,8 +299,21 @@ def screen(settings, registry, archive, output, backup, *, session=None, repeats
                         gc.collect()
                         if device == 'cuda':
                             torch.cuda.empty_cache()
-                if phase == 'identity' and any((scenario_key(*s), 0) not in cells for s in scenarios()):
-                    raise ValueError('All 12 Identity evaluations must pass before active screening')
+                if phase == 'identity':
+                    if any((scenario_key(*s), 0) not in cells for s in scenarios()):
+                        raise ValueError('All 12 Identity evaluations must pass before active screening')
+                    if identity_only:
+                        # Commit a deliberate checkpoint after the global Identity gate; no active cell is started.
+                        verify_current_inputs(context, images=True)
+                        identity_cells = [cells[(scenario_key(*s), 0)] for s in scenarios()]
+                        checkpoint = {'state': 'identity_complete', 'cells': 12,
+                            'identity_cells': [{'scenario': cell['scenario'],
+                                'manifest_sha256': cell['manifest_sha256']} for cell in identity_cells],
+                            'session': f'sessions/{session.name}', 'active_defenses_started': False}
+                        write_json(session / 'status.json', {**checkpoint, 'finished_utc': now()})
+                        mirror = backup / 'sessions' / session.name
+                        write_json(mirror / 'status.json', {**checkpoint, 'finished_utc': now()})
+                        return checkpoint
             ordered = [cells[(scenario_key(*s), i)] for s in scenarios() for i in range(15)]
             verify_current_inputs(context, images=True)
             # Reuse a sealed screening/report if packaging was interrupted.
