@@ -359,6 +359,46 @@ def test_full_180_resume_relocation_corruption_and_zip(prepared, capsys, tmp_pat
         check_cell(substituted,protocol)
 
 
+def test_identity_only_stops_before_active_and_resumes(prepared):
+    root, args = prepared
+    settings, registry, archive, loader = args
+    output, backup = root/'identity-stage', root/'identity-stage-backup'
+    options = dict(loader=loader, archive_sha256=file_digest(archive), repeats=16)
+    identity_calls = []
+
+    def identity_evaluator(*call_args, **kwargs):
+        defense = call_args[6]
+        identity_calls.append((call_args[8]['scenario'], call_args[8]['defense_index']))
+        assert defense.name == 'identity'
+        return evaluate(*call_args, **kwargs)
+
+    checkpoint = screen(settings, registry, archive, output, backup,
+                        evaluator=identity_evaluator, identity_only=True, **options)
+    assert checkpoint['state'] == 'identity_complete'
+    assert checkpoint['cells'] == 12
+    assert checkpoint['active_defenses_started'] is False
+    assert len(identity_calls) == 12
+    assert all(index == 0 for _, index in identity_calls)
+    session = output / checkpoint['session']
+    assert json.loads((session/'status.json').read_text())['state'] == 'identity_complete'
+    assert len(json.loads((session/'progress.json').read_text())['cells']) == 12
+    assert len(list((output/'evaluations').glob('*/run_manifest.json'))) == 12
+
+    active_calls = []
+    def active_evaluator(*call_args, **kwargs):
+        defense = call_args[6]
+        active_calls.append((call_args[8]['scenario'], call_args[8]['defense_index']))
+        assert defense.name != 'identity'
+        return evaluate(*call_args, **kwargs)
+
+    result = screen(settings, registry, archive, output, backup, session=session,
+                    evaluator=active_evaluator, **options)
+    assert result['state'] == 'completed' and result['cells'] == 180
+    assert len(active_calls) == 168
+    assert all(index != 0 for _, index in active_calls)
+    assert verify_finished(session) == result
+
+
 def test_identity_failure_globally_blocks_all_active_defenses(prepared):
     root,args=prepared
     s,r,a,loader=args
