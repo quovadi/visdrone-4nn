@@ -32,7 +32,7 @@ def make_protocol(context, repeats):
                   'identity_gate': 'all 12 complete before any active defense',
                   'runtime_versions': {name: importlib.metadata.version(name) for name in
                                        ('torch', 'torchvision', 'timm', 'numpy', 'Pillow', 'matplotlib')},
-                  'evaluation_version': 1,
+                  'evaluation_version': 2,
                   'implementation_sha256': {name: file_digest(Path(__file__).parent / name) for name in
                       ('preprocessing.py', 'patch_evaluation.py', 'patch_metrics.py', 'patch_report.py',
                        'patch_screening.py', 'patch_inputs.py', 'patch_artifacts.py')}}
@@ -186,6 +186,19 @@ def mirror_session(session, backup):
                          'results.zip': result['archive_sha256']}.items():
         path = safe_path(target, name)
         path.parent.mkdir(parents=True, exist_ok=True)
+        if name == 'status.json' and path.exists() and not (target / 'final_manifest.json').exists():
+            previous = json.loads(path.read_text())
+            if previous.get('state') == 'identity_complete':
+                # Only mutable bookkeeping in an OWNED, unsealed staged backup.
+                # Completed cells/manifests and sealed session mirrors are immutable.
+                same_file(target / 'config.json', file_digest(session / 'config.json'))
+                expected_identity = [{'scenario': c['scenario'], 'manifest_sha256': c['manifest_sha256']}
+                                     for c in cells if c['defense_index'] == 0]
+                if (previous.get('session') != f'sessions/{session.name}' or previous.get('cells') != 12
+                        or previous.get('active_defenses_started') is not False
+                        or previous.get('identity_cells') != expected_identity):
+                    raise ValueError('Conflicting Identity checkpoint in partial backup')
+                atomic_save(path, lambda p: shutil.copyfile(session / name, p))
         if path.exists():
             same_file(path, digest)
         else:

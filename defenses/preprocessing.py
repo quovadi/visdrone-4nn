@@ -74,7 +74,11 @@ def transform(x, config):
         raise ValueError('Reflection padding requires spatial dimension > kernel radius')
     padded = F.pad(x,(k//2,)*4,mode='reflect')
     if config.name == 'median':
-        return padded.unfold(2,k,1).unfold(3,k,1).flatten(-2).median(-1).values
+        windows = padded.unfold(2,k,1).unfold(3,k,1).flatten(-2)
+        # CUDA median(dim) also computes indices and rejects strict deterministic
+        # mode. Stable sorting preserves the same odd-window order statistic,
+        # including ties, without invoking that nondeterministic median kernel.
+        return torch.sort(windows, dim=-1, stable=True).values[..., k*k//2]
     t = torch.arange(k,device=x.device,dtype=torch.float64)-k//2
     kernel = torch.exp(-t.square()/(2*config.sigma*config.sigma))
     kernel = kernel/kernel.sum()

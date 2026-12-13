@@ -5,7 +5,7 @@ from pathlib import Path
 from attacks.patch_matrix import DEFAULT_CONFIG, discover_registry
 from attacks.matrix_storage import exclusive_lock, same_file
 from defenses.patch_inputs import preflight, protect_paths
-from defenses.patch_screening import screen, read_screening, verify_finished, mirror_session
+from defenses.patch_screening import screen, read_screening, verify_finished, mirror_session, make_protocol
 from defenses.patch_artifacts import verify_bundle, package
 from defenses.patch_report import validate_report
 
@@ -45,8 +45,11 @@ def main(argv=None):
             protect_paths(settings, registry, args.archive, args.output, args.backup_root)
             with exclusive_lock(args.output / '.screen.lock'):
                 context = preflight(settings, registry, args.archive, args.output, args.backup_root)
+            protocol = make_protocol(context, 2000)
             result = {'preflight': 'passed', 'historical_cells': 48, 'diagonal_scenarios': 12,
                       'screening_cells': 180, 'disk': context['disk'],
+                      'protocol_sha256': protocol['sha256'],
+                      'evaluation_version': protocol['descriptor']['evaluation_version'],
                       'identity': 'Pending GPU inference: all 12 must match before active defenses'}
         else:
             result = screen(settings, registry, args.archive, args.output, args.backup_root,

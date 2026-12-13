@@ -8,9 +8,12 @@ evaluated, with 15 configurations each: 180 cells, including 12 Identity control
 
 ## Reference implementation and scientific definitions
 
-`defenses/preprocessing.py` is copied BYTE FOR BYTE from PR #8 commit
-`8b133b8c14411773ea2ccef26428d542636f5714`. File SHA-256:
-`b2af96fa65af9fa4fc0a771e4e56cebcda8959f50bc383f3fbb66368c055e0e5`.
+`defenses/preprocessing.py` was originally copied byte for byte from PR #8 commit
+`8b133b8c14411773ea2ccef26428d542636f5714` (original SHA-256
+`b2af96fa65af9fa4fc0a771e4e56cebcda8959f50bc383f3fbb66368c055e0e5`).
+Evaluation v2 changes only the median implementation to stable sorting for strict
+CUDA determinism; its pinned file SHA-256 is
+`5d36fa9058dcfbe5abda1d4817ad55d7fc9656399ebb84d3c030e59c42d37582`.
 Only this independent module is ported; Stage 6 evaluators, generated-example
 infrastructure and algorithms are not copied. The exact ordered GRID is:
 
@@ -28,6 +31,80 @@ codec versions are recorded. Execution/resume binds the full GRID record,
 implementation file hashes and exact input identities. Portable verification
 checks recorded codec metadata without requiring the reader's codec version;
 it never re-encodes JPEG.
+
+Median uses the same reflection-padded k×k windows and selects sorted element
+`k*k//2`, for k=3 and5, through `torch.sort(..., dim=-1, stable=True).values`.
+It replaces `median(dim)`, whose indices-returning CUDA kernel rejects
+`torch.use_deterministic_algorithms(True)`. The middle order statistic, including
+repeated values, is unchanged for finite FP32 RGB [0,1]. Strict deterministic mode
+remains enabled; no warning-only mode, CPU fallback, approximation or alternate
+padding is used. Sorting also allocates indices and may cost more time/memory;
+profile this on T4 rather than inferring costs from the old median kernel.
+
+## Median v2 migration and targeted CUDA preflight
+
+The fix starts from `da46ec5f4937eeed8b48a5e5d1c853aba633adfb` on the same
+`feature/patch-preprocessing-defense` branch. `evaluation_version` is now2.
+Changing implementation hashes produces a NEW protocol and NEW session. Preserve
+session `04865886ab924eeca6cffca812b4301d` and all its evaluations, progress and
+backups. Do not edit its protocol hash, config, manifests or status, and do not
+pass its directory as `--session` to the corrected code: resume is rejected.
+Old completed artifacts remain readable with their recorded protocol; they are
+not automatically reused or re-labelled as v2 results. The global 12-Identity
+gate must be passed again for a new v2 experiment.
+
+Full-suite checking also reproduced a pre-existing staged-resume backup failure
+on the untouched base commit: the mirror treated its own unsealed
+`identity_complete` status as an immutable completed file. Finalization now permits
+ONLY that bookkeeping transition, after matching the source config SHA, session
+UUID and all twelve Identity manifest references. A sealed mirror or conflicting
+checkpoint remains an error; no completed evaluation/config/manifest is rewritten.
+This does not migrate or repair the historical Kaggle session automatically.
+
+Before running a new experiment on Kaggle T4 / PyTorch2.11.0+cu130, execute:
+
+```bash
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m pytest -q tests/test_median_preprocessing.py
+python -m defenses.median_smoke --device cuda --kernel-size 5 --output /kaggle/working/median-v2-cuda-check
+```
+
+GPU tests check exact CPU parity, repeated CUDA runs, tied windows, both kernel
+sizes, shape/dtype, unchanged inputs and strict deterministic mode. They also run
+one synthetic `patch_evaluation.evaluate()` cell per kernel/device, including
+preprocessing→PixelModel input equality, metrics, verification and sealing. These
+are isolated synthetic cells, with no pretrained downloads or screening schedule.
+`median_smoke` checks both kernel sizes, then executes exactly ONE synthetic median
+evaluation (k=5 by default, configurable with `--kernel-size 3`). Its JSON records
+torch/CUDA/device, strict mode and the sealed artifact manifest SHA. It exits with
+an error when `--device cuda` lacks CUDA; CPU success cannot confirm CUDA behavior.
+CUDA pytest cases skip on CPU-only machines. Confirm that Kaggle's GPU cases do
+not skip, and retain the smoke JSON as runtime-specific evidence. No successful
+T4/PyTorch2.11 CUDA verification is claimed by a CPU-only Codex run.
+
+Use separate output/backup roots, keeping the SAME attached inputs/config/registry:
+
+```bash
+PATCH_MATRIX_ZIP=/kaggle/input/datasets/apricot88/visdrone-stage5-patch-transfer-matrix-v1/results.zip
+PATCH_V2_OUTPUT=/kaggle/working/stage5-patch-defense-median-v2
+PATCH_V2_BACKUP=/kaggle/working/stage5-patch-defense-median-v2-backup
+
+python -m defenses.patch_cli preflight --archive "$PATCH_MATRIX_ZIP" --output "$PATCH_V2_OUTPUT" --backup-root "$PATCH_V2_BACKUP"
+# Record the printed evaluation_version=2 and protocol_sha256 BEFORE inference.
+python -m defenses.patch_cli screen --identity-only --archive "$PATCH_MATRIX_ZIP" --output "$PATCH_V2_OUTPUT" --backup-root "$PATCH_V2_BACKUP"
+# Review the NEW 12 Identity controls; then the full screening command:
+python -m defenses.patch_cli screen --archive "$PATCH_MATRIX_ZIP" --output "$PATCH_V2_OUTPUT" --backup-root "$PATCH_V2_BACKUP"
+```
+
+The full protocol hash binds runtime versions, checkpoints, inputs, paths and
+implementation hashes. There is no single portable hash for every Kaggle mount
+or version. `preflight` now prints the actual new `protocol_sha256` for the supplied
+verified inputs; the file SHA above is NOT that experiment hash. Without the real
+Kaggle metadata/runtime, a production protocol hash cannot be computed honestly.
+Neither targeted CUDA smoke nor Codex verification launches the real180-cell
+experiment. The required complete pytest suite retains existing tiny synthetic
+screening fixtures; those are not full VisDrone experiments.
+If using the notebook, set its output/backup constants to the v2 paths above and
+keep its Identity-first review step. Do not set its session to the old v1 UUID.
 
 Order: existing `dataset` and `rgb_transform` → FP32 RGB [0,1] crop → existing
 `load_patch` and `apply_patch` at historical CSV top/left → preprocessing → existing

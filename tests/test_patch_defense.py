@@ -139,7 +139,8 @@ def test_all_15_reference_transforms(defense):
 
 def test_reference_module_is_byte_exact():
     import defenses.preprocessing as module
-    assert hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest() == 'b2af96fa65af9fa4fc0a771e4e56cebcda8959f50bc383f3fbb66368c055e0e5'
+    # Pinned Stage 5 v2 module: original reference plus deterministic median sort.
+    assert hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest() == '5d36fa9058dcfbe5abda1d4817ad55d7fc9656399ebb84d3c030e59c42d37582'
 
 
 @pytest.mark.parametrize('bad', [torch.full((1,3,5,5), -1.), torch.ones(1,3,5,5).double(), torch.full((1,3,5,5), float('nan'))])
