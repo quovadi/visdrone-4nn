@@ -22,6 +22,8 @@ def main(argv=None):
         job.add_argument('--backup-root', type=Path, default=Path('/kaggle/working/stage5-patch-defense-backup'))
         if name == 'screen':
             job.add_argument('--session', type=Path, help='Explicit existing owned session to resume')
+            job.add_argument('--identity-only', action='store_true',
+                help='Run and verify the 12 Identity controls, then stop before any active defense')
     verification = jobs.add_parser('verify')
     source = verification.add_mutually_exclusive_group(required=True)
     source.add_argument('--session', type=Path)
@@ -47,7 +49,8 @@ def main(argv=None):
                       'screening_cells': 180, 'disk': context['disk'],
                       'identity': 'Pending GPU inference: all 12 must match before active defenses'}
         else:
-            result = screen(settings, registry, args.archive, args.output, args.backup_root, session=args.session)
+            result = screen(settings, registry, args.archive, args.output, args.backup_root,
+                            session=args.session, identity_only=args.identity_only)
     elif args.command == 'backup':
         result = {'verified_backup_session': str(mirror_session(args.session, args.backup_root))}
     else:
