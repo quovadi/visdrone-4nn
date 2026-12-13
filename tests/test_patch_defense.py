@@ -29,6 +29,10 @@ from training.consistency import file_digest
 from training.validation import ClassificationMetrics
 
 
+def test_research_archive_sha256_matches_verified_publication():
+    assert ARCHIVE_SHA256 == "a70dce3a54d8367c4173b6a18ebad0a92d53be999daede30652a2d4604d12570"
+
+
 def metric_rows():
     # Baseline successes: 0,1. Defense recovers 0 but introduces error on 2.
     return [dict(sample_id=str(i), image=image, true_class=y, baseline_clean=a, baseline_fixed=c,
