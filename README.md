@@ -773,3 +773,16 @@ No patch/classifier training or automatic Kaggle publication is performed.
 See [matrix instructions](docs/patch_transfer_matrix.md) and the one-cell
 [Kaggle notebook](notebooks/05_patch_transfer_matrix.ipynb). The reference config
 requires the existing frozen1024 cohort and12 previously trained patches.
+
+## Stage 5 patch preprocessing screening
+
+The separate `feature/patch-preprocessing-defense` experiment restores the saved
+diagonal patch RGB inputs and verifies exact per-example Identity predictions
+before running 12 scenarios × 15 preprocessing configurations. It uses the
+SHA-pinned completed Stage 5 archive, existing checkpoints and original subset;
+no attacks or training are repeated. Shared ASR uses the baseline-clean-correct
+denominator, with paired source-image cluster bootstrap, resumable verified cells,
+portable reports/ZIP and separate backups.
+See [protocol and CLI](docs/patch_preprocessing.md) and the one-cell
+[Kaggle notebook](notebooks/06_patch_preprocessing.ipynb). Run CPU-only synthetic
+infrastructure verification with `python -m defenses.patch_smoke --output /tmp/patch-defense-smoke-new`.
