@@ -12,7 +12,7 @@ from defenses.patch_artifacts import extract_archive, safe_path
 from training.consistency import file_digest
 from training.storage import check_separate
 
-ARCHIVE_SHA256 = 'a70dce3a54d8367c4176b3a18ebad0a92d53be999daede30652a2d4604d12570'
+ARCHIVE_SHA256 = 'a70dce3a54d8367c4173b6a18ebad0a92d53be999daede30652a2d4604d12570'
 
 
 def scenarios():
