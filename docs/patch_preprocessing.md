@@ -110,7 +110,7 @@ validation indices and VisDrone image dataset. Attach the completed Stage 5 matr
 ZIP separately. No preparation, new subset or training command is required.
 
 The original `results.zip` must have SHA-256:
-`a70dce3a54d8367c4176b3a18ebad0a92d53be999daede30652a2d4604d12570`.
+`a70dce3a54d8367c4173b6a18ebad0a92d53be999daede30652a2d4604d12570`.
 Research runs cannot override this hash. Set `--archive` to its actual attached
 file path; the example assumes the dataset root below. There is no recursive
 search for another results archive or silent fallback to a different matrix.
