@@ -786,3 +786,15 @@ portable reports/ZIP and separate backups.
 See [protocol and CLI](docs/patch_preprocessing.md) and the one-cell
 [Kaggle notebook](notebooks/06_patch_preprocessing.ipynb). Run CPU-only synthetic
 infrastructure verification with `python -m defenses.patch_smoke --output /tmp/patch-defense-smoke-new`.
+
+## Protected patch transfer matrix
+
+The separate `feature/patch-transfer-defense` branch adds a240-cell protected
+transfer experiment:48 original Identity cells,48 verified v2 diagonal defenses
+and144 new off-diagonal defenses. It checks the complete unpacked original tree
+or pinned ZIP, reuses validated defended-clean caches, preserves historical
+provenance/timing and adds paired image-cluster source/target/interaction analysis.
+See [protocol, compatibility, CLI and publication](docs/protected_patch_transfer.md)
+and the executable [Kaggle workflow](notebooks/07_protected_patch_transfer.ipynb).
+Start with `python -m defenses.transfer_cli preflight`, then `smoke --max-samples 4`.
+Full matrix and private publication require explicit notebook opt-in.
