@@ -1,0 +1,18 @@
+{
+  "matrix_root": "/kaggle/input/datasets/apricot88/visdrone-stage-5-patch-transfer-matrix-v1",
+  "matrix_archive": null,
+  "matrix_archive_sha256": "a70dce3a54d8367c4173b6a18ebad0a92d53be999daede30652a2d4604d12570",
+  "matrix_tree_sha256": "73565d9b4428e5346cb77fc2719af4d5975d0642f8a56034087347b0b0a6d5ad",
+  "matrix_files": 416,
+  "screening_root": "/kaggle/input/datasets/apricot88/visdrone-stage5-patch-preprocessing-defense-v2/results",
+  "screening_id": "74846c3f080c4be59f94a337101a004c",
+  "screening_manifest_sha256": "7c397718ab19e944706566b7a9829d08d6e98a552fb19e4ddc722f1a3eeb28dc",
+  "report_id": "1a4f8f2c106d47749c5a96710ef11994",
+  "report_manifest_sha256": "1b41f4757089cf88e71c5f005f69cd83591acfd77306794f425fc74aa2c84b65",
+  "screening_protocol_sha256": "ad438e582237a02c8f6d7d854b75378de35651d8a59ba54d2017a209f29d64fb",
+  "train_index": "/kaggle/input/datasets/apricot88/visdrone-data-v1-indices/train.json",
+  "images": 349,
+  "defense_indices": [0, 3, 4, 6, 14],
+  "bootstrap_repeats": 2000,
+  "bootstrap_seed": 42
+}
