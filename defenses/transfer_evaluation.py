@@ -13,6 +13,7 @@ from defenses.preprocessing import GRID, transform
 from defenses.transfer_artifacts import create, seal, verify, copy_publication
 from defenses.transfer_inputs import provenance_kind, key_string
 from defenses.transfer_metrics import summarize, per_class
+from defenses.transfer_predictions import DiagnosticPrefix, read_prefix, LAYOUT
 from training.checkpoint import write_json
 from training.consistency import file_digest
 
@@ -55,7 +56,7 @@ def expected_config(key, protocol):
     d = protocol['descriptor']
     base = d['inputs']['baseline']
     original_key = key_string((source,target,area,0))
-    return {'protocol_sha256': protocol['sha256'], 'key': list(key), 'provenance_kind': provenance_kind(key),
+    result = {'protocol_sha256': protocol['sha256'], 'key': list(key), 'provenance_kind': provenance_kind(key),
         'source_model': source, 'target_model': target, 'area_fraction': area, 'defense_index': index,
         'source_checkpoint_sha256': base['targets'][source]['info']['checkpoint_sha256'],
         'target_checkpoint_sha256': base['targets'][target]['info']['checkpoint_sha256'],
@@ -66,6 +67,9 @@ def expected_config(key, protocol):
         'data_config': base['targets'][target]['data_config'], 'placement_seed': 42,
         'batch_size': base['settings']['batch_size'], 'defense': d['inputs']['historical_grid'][index],
         'precision': 'fp32', 'order': 'crop-patch-preprocess-PixelModel'}
+    if provenance_kind(key) == 'new_off_diagonal_defense' and 'prediction_diagnostics' in d:
+        result['diagnostic_layout'] = d['prediction_diagnostics']
+    return result
 
 
 def validate_contents(run, protocol):
@@ -86,7 +90,11 @@ def validate_contents(run, protocol):
         reader = csv.DictReader(stream)
         if reader.fieldnames != list(FIELDS):
             raise ValueError('Protected prediction schema mismatch')
-        rows = list(reader)
+        raw_rows = list(reader)
+        rows = [dict(r) for r in raw_rows]
+    if 'diagnostic_layout' in cfg:
+        if cfg['diagnostic_layout'] != LAYOUT or read_prefix(run, FIELDS, require_eof=True) != raw_rows:
+            raise ValueError('Final predictions differ from committed diagnostic prefix')
     if len(rows) != subset['size']:
         raise ValueError('Incomplete protected prediction coverage')
     for row, old, obj in zip(rows, baseline, subset['objects']):
@@ -228,7 +236,7 @@ def evaluate_fixed(key, model, data, context, protocol, cache_run, patch, output
         if (not protocol['descriptor']['synthetic'] and (device.type!='cuda'
                 or torch.cuda.get_device_name(device)!=contract['numerics']['device_name'])):
             raise ValueError('Clean cache and new inference hardware differ')
-        with frozen_classifier(model), torch.inference_mode(), torch.autocast(device_type=device.type, enabled=False):
+        with DiagnosticPrefix(run, FIELDS) as prefix, frozen_classifier(model), torch.inference_mode(), torch.autocast(device_type=device.type, enabled=False):
             patch = patch.to(device=device, dtype=torch.float32)
             for offset in range(0, len(old), cfg['batch_size']):
                 records = old[offset:offset+cfg['batch_size']]
@@ -246,12 +254,14 @@ def evaluate_fixed(key, model, data, context, protocol, cache_run, patch, output
                 sync(); elapsed['inference_fixed_seconds'] += time.perf_counter()-tick
                 if logits.shape != (len(records),10) or logits.dtype != torch.float32 or not torch.isfinite(logits).all():
                     raise ValueError('Invalid/nonfinite FP32 target logits')
+                batch_rows = []
                 for i,(base,pred) in enumerate(zip(baseline_predictions(records),logits.argmax(1).tolist())):
                     clean = cached[offset+i]
                     if (clean['sample_id'],clean['true_class'],clean['baseline_clean']) != (base['sample_id'],base['true_class'],base['baseline_clean']):
                         raise ValueError('Clean cache ordered identity/label mismatch')
-                    rows.append({**base,'defended_clean':clean['defended_clean'],'defended_fixed':pred})
-                write_csv(run/'predictions.csv', rows, FIELDS)  # Atomic diagnostic prefix.
+                    batch_rows.append({**base,'defended_clean':clean['defended_clean'],'defended_fixed':pred})
+                prefix.append(batch_rows)
+                rows.extend(batch_rows)
         sync()
         elapsed.update(total_seconds=time.perf_counter()-started, samples=len(rows), model_before=before,
             model_after=model_fingerprint(model), deterministic_algorithms=torch.are_deterministic_algorithms_enabled(),

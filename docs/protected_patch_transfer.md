@@ -64,6 +64,24 @@ These are the actual read-only defaults (all are required for live preflight):
 /kaggle/input/datasets/apricot88/visdrone-stage5-full-vit-patch-15pct-v1
 ```
 
+The v2 **mounted dataset root** is the second directory above. Its publication
+contains `final_manifest.json`, `SHA256SUMS.json`, `config.json` and `results/`.
+The **artifact root** consumed by preflight is explicitly:
+
+```text
+/kaggle/input/datasets/apricot88/visdrone-stage5-patch-preprocessing-defense-v2/results
+    manifest.json
+    evaluations/
+    screenings/
+    reports/
+```
+
+This inner root is the default `screening_root` in the protected config. Override
+it with `--screening-root /exact/artifact/root` on every inference command when
+mount locations differ. The outer publication files remain immutable; this flag
+does not change trusted screening/report manifest SHAs. There is no recursive
+artifact discovery, fallback from an outer root, or relaxed verification.
+
 `configs/patch_transfer_defense.json` pins the supplied416-file original inventory,
 canonical tree SHA73565d9b4428e5346cb77fc2719af4d5975d0642f8a56034087347b0b0a6d5ad,
 original archive SHAa70dce3a54d8367c4173b6a18ebad0a92d53be999daede30652a2d4604d12570,
@@ -117,6 +135,37 @@ numerical runtime/hardware. Each cache retains its three source-manifest referen
 Every off-diagonal row checks cache sample/label/baseline consistency. Source,
 patch area and batch position are intentionally absent from a clean-only key.
 
+Before matrix execution, run the separate **`cache-parity` diagnostic**. It loads
+all four targets sequentially and recomputes defended-clean predictions for each
+of the four active defenses on the ENTIRE ordered frozen 1024-object cohort:
+16 conditions, exactly **16384 predictions**. This includes initially incorrect
+objects. It uses historical batch size4 (including matching batch boundaries),
+FP32, existing RGB/preprocessing/PixelModel normalization, strict determinism,
+warn_only=False and TF32/cudnn benchmark disabled. Every prediction must match
+its verified historical cache; equal aggregate accuracy is insufficient.
+
+The sealed `cache-parities/<UUID>` records each reference/live prediction, sample
+identity and cache-contract SHA, checkpoint hashes, protocol SHA, actual GPU model,
+compute capability/memory, Python/library/CUDA/cuDNN versions, numerical settings,
+and pre/post model fingerprints/training flags. `mismatches.json` names every
+mismatch sample and both predictions. A fully executed mismatch/state-failure
+check is sealed with `summary.passed=false`: a completed DIAGNOSTIC is not a
+successful parity proof. Incomplete errors retain an unsealed failed diagnostic
+and its committed prediction prefix. Nothing regenerates or replaces old caches.
+
+`matrix` and `resume` require `--cache-parity /exact/cache-parities/UUID`, verified
+against the current protocol, all16 contracts/checkpoints and actual current
+hardware/runtime. Missing/failed/synthetic-for-real/incompatible results are
+rejected before session creation. The selected manifest SHA binds the session
+and its result; the proof is copied verbatim inside the final matrix publication,
+so CPU-only relocated verification requires no original GPU. Reuse the SAME
+parity proof for resume; a new incompatible environment or protocol needs review
+and a new session. When restoring interrupted work, restore that original UUID
+bundle byte-for-byte to the working output from its verified backup before resume
+(e.g. `backup_bundle(BACKUP/'cache-parities'/UUID, OUTPUT)` from
+`defenses.transfer_artifacts`). Do not rerun parity and substitute a new UUID/seal
+in an existing session. Source and destination backup roots must remain separate. No historical session is migrated or rehashed.
+
 New processing is: existing dataset/rgb_transform → original CSV top/left patch
 replacement → selected preprocessing → PixelModel normalization → target.
 No new coordinates are drawn. Clean predictions are reused from the verified
@@ -156,7 +205,13 @@ an aggregate requires all constituent scenarios, never nanmean or crop pooling.
 Each group assigns equal weights to its source-target-area scenarios. Groups:
 48 individual scenarios,3 areas,4 sources,4 targets,16 pairs, diagonal/off-diagonal,
 and overall (78 groups). All selected defense pairs, including Identity, receive
-paired contrasts for shared ASR, common ASR and defended accuracy.
+paired contrasts for shared ASR, common defended ASR, defended accuracy and
+`common_asr_delta` (defended minus baseline ASR on that defense's common cohort).
+The common cohorts CAN DIFFER between defenses. Direct common-defended-ASR
+differences are not fixed-population superiority; paired common-delta comparisons
+also remain conditional secondary analyses. Primary comparisons retain the same
+baseline-clean-correct cohort. The paired image weights are shared for all these
+contrasts; no metric or historical prediction is redefined.
 
 Architecture-effect tables use image-paired source/target marginals, centered
 effects, pair contrasts, additive interaction residuals and source×target
@@ -179,15 +234,20 @@ separate; historical and new times must not be ranked as interchangeable latency
 
 The ready notebook is `notebooks/07_protected_patch_transfer.ipynb`. It uses
 `subprocess.run(..., cwd=REPO, check=True)` and sys.executable for Python commands.
-Setup, all dataset pins, preflight, a small live smoke, full matrix, verification,
+Setup, all dataset pins, preflight, a small live smoke, full cache parity, matrix, verification,
 backup, optional report rebuild and manual private publication are separate cells.
 Full matrix and publication require explicit notebook flags; neither runs in Codex.
+The notebook refuses to enable the matrix until BOTH the small off-diagonal Median
+CUDA smoke and the full 16384-prediction CUDA parity diagnostic have succeeded
+under the preflight protocol. These diagnostics are separate operations.
 
 ```bash
 python -m defenses.transfer_cli preflight
 python -m defenses.transfer_cli smoke --max-samples 4
-python -m defenses.transfer_cli matrix
-python -m defenses.transfer_cli resume --session /kaggle/working/stage5-protected-transfer/sessions/SESSION_UUID
+python -m defenses.transfer_cli cache-parity
+# Use the exact successful cache_parity path printed above (never a failed diagnostic).
+python -m defenses.transfer_cli matrix --cache-parity /kaggle/working/stage5-protected-transfer/cache-parities/PARITY_UUID
+python -m defenses.transfer_cli resume --session /kaggle/working/stage5-protected-transfer/sessions/SESSION_UUID --cache-parity /kaggle/working/stage5-protected-transfer/cache-parities/PARITY_UUID
 python -m defenses.transfer_cli verify --session /kaggle/working/stage5-protected-transfer/sessions/SESSION_UUID
 python -m defenses.transfer_cli backup --session /kaggle/working/stage5-protected-transfer/sessions/SESSION_UUID --backup-root /kaggle/working/stage5-protected-transfer-backup
 python -m defenses.transfer_cli verify --session /kaggle/working/stage5-protected-transfer-backup/sessions/SESSION_UUID --root /kaggle/working/stage5-protected-transfer-backup
@@ -205,13 +265,19 @@ from verified backups; existing corrupted files fail rather than being overwritt
 
 ```text
 stage5-protected-transfer/
+  cache-parities/<UUID>/            # separate full clean-cache diagnostic, passed flag
+    config/subset/summary/mismatches/models.json, predictions.csv
+    predictions.partial.csv, diagnostic_prefix.json, status.json, run_manifest.json
   smokes/<UUID>/                    # diagnostic only, never a research cell
   clean-caches/<UUID>/              # 16 records, immutable contract and predictions
   cells/<UUID>/                    # 240 complete cells + retained failures
     config/subset/baseline/metrics/per_class/timing.json, predictions.csv
+    predictions.partial.csv        # new cells: append-only diagnostic journal
+    diagnostic_prefix.json          # atomically committed byte length, count, SHA
     history/                       # verbatim old publication for imported cells only
     status.json, run_manifest.json
   matrices/<UUID>/                  # ordered inventory, cache inventory, protocol
+    cache_parity/                   # verbatim successful full diagnostic + manifest
     history_screening/              # original pinned screening publication
     history_report_manifest.json    # original pinned report manifest
   reports/<UUID>/                   # full tables, bootstrap, contrasts, effects, ranking
@@ -219,6 +285,19 @@ stage5-protected-transfer/
   sessions/<UUID>/                  # progress, result, final seal, results.zip
 stage5-protected-transfer-backup/    # verified bundle/session/ZIP mirror
 ```
+
+New-cell diagnostic I/O is linear: append ONLY each new CSV batch, flush/fsync,
+then atomically publish `diagnostic_prefix.json` containing the committed byte
+length, row count and incremental SHA-256. A failure during append or pointer
+publication leaves the previous verified prefix usable; a trailing uncommitted
+fragment is ignored only for failed-run diagnostics. Inspect it using
+`defenses.transfer_predictions.read_prefix(run, defenses.transfer_evaluation.FIELDS)`.
+The final ordered `predictions.csv` is written atomically ONCE. Sealed readers
+require exact journal/final CSV equality and no uncommitted tail. Both CSV copies
+remain covered by the manifest (linear extra storage). No batch-level inference
+resume is implemented: a failed cell is retried under a new UUID; completed cells
+are resumed between cells. Timing still includes diagnostic I/O, whose cost has
+changed; earlier measurements remain unchanged and are not latency equivalents.
 
 Every cell is semantically checked BEFORE sealing complete. New manifests include
 the nested original manifests themselves. Matrix verification requires complete
@@ -272,6 +351,7 @@ remote success is claimed by local CPU tests.
 ```bash
 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m pytest -q
 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m defenses.transfer_cli smoke --synthetic --output /tmp/protected-smoke-new
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m defenses.transfer_cli cache-parity --synthetic --output /tmp/protected-parity-new
 python -m compileall -q defenses tests
 git diff --check
 ```
@@ -281,7 +361,11 @@ helpers (no optimization/pretrained downloads), then queries a diagnostic prefix
 Integration tests assemble240 tiny conditions with96 imports and144 real toy-model
 evaluations, exercise interruption/restore/verification/ZIP/report rebuild and
 confirm no clean inference queries. These are not VisDrone research results.
-CUDA tests skip honestly without actual CUDA. On Kaggle run the live smoke and
+CPU parity fixtures are explicitly synthetic and normally contain2 objects
+(32 predictions). The separate synthetic1024 fixture checks16384-row accounting
+with stubbed image/filter work; it is NOT evidence of real historical parity.
+These proofs cannot authorize a real matrix. CUDA tests skip without actual CUDA.
+On Kaggle run the live smoke, full `cache-parity`, and
 `python -m pytest -q tests/test_median_preprocessing.py` before full evaluation;
 retain device/runtime evidence and verify GPU cases actually ran.
 Real mounts/pins, T4 identity/cache parity, resource use and defense effectiveness

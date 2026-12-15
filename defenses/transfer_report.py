@@ -26,7 +26,10 @@ def groups():
     return result
 
 
-def statistics(cells, repeats=2000):
+CONTRAST_METRICS = ('shared_defended_asr','common_defended_asr','defended_fixed_accuracy','common_asr_delta')
+
+
+def statistics(cells, repeats=2000, contrast_metrics=CONTRAST_METRICS):
     clusters,weights=cluster_weights([r['image'] for r in cells[0]['rows']],repeats,42)
     draws={};points={}
     for cell in cells:
@@ -51,7 +54,7 @@ def statistics(cells, repeats=2000):
                     ci=interval(samples[m]);row[m+'_low'],row[m+'_high']=ci['low'],ci['high']
                 ranking.append(row)
         for a,b in itertools.combinations(INDICES,2):
-            for metric in ('shared_defended_asr','common_defended_asr','defended_fixed_accuracy'):
+            for metric in contrast_metrics:
                 pa,pb=aggregated[a][0][metric],aggregated[b][0][metric]
                 contrasts.append({'group':name,'defense_a':a,'defense_b':b,'metric':metric,
                     'difference_a_minus_b':pa-pb if pa is not None and pb is not None else None,
@@ -196,7 +199,8 @@ def csv_write(path,rows):write_csv(path,rows,list(rows[0]))
 
 def build_report(cells,output,protocol):
     run=create(output,'reports',{'protocol_sha256':protocol['sha256'],
-        'cell_manifests':[c['manifest_sha256'] for c in cells], 'repeats':protocol['descriptor']['bootstrap']['repeats']})
+        'cell_manifests':[c['manifest_sha256'] for c in cells], 'repeats':protocol['descriptor']['bootstrap']['repeats'],
+        'contrast_metrics':list(CONTRAST_METRICS)})
     tab=tables(cells)
     for name,rows in tab.items():csv_write(run/name,rows)
     stats,contrasts,effects,ranking=statistics(cells,protocol['descriptor']['bootstrap']['repeats'])
@@ -213,6 +217,8 @@ def build_report(cells,output,protocol):
         'Raw metrics are proportions; no implicit percent or percentage-point conversion.\n'
         'Primary shared ASR denominator=baseline clean-correct; delta=defended-minus-baseline.\n'
         'Common-correct cohort=baseline AND defended clean-correct, reported separately.\n'
+        'Common-correct cohorts can vary between defenses. Direct common-defended-ASR differences do NOT establish fixed-population superiority.\n'
+        'common_asr_delta contrasts compare within-defense common-cohort changes and remain secondary, conditional descriptions.\n'
         'Recovery denominator=baseline successes; new failures count baseline-clean-correct AND baseline-patched-correct made wrong.\n'
         'Macro-F1 always uses ten labels, including absent labels. Undefined rates remain null/empty.\n'
         'Image-cluster bootstrap:2000 draws(seed42) in research, identical image weights across all conditions.\n'
@@ -243,7 +249,9 @@ def validate_report(run,cells,recompute=True):
     for name,rows in tables(cells).items():compare(name,rows)
     if json.loads((run/'matrices.json').read_text())!=matrix_values(cells):raise ValueError('Transfer matrices differ')
     if recompute:
-        stats,contrasts,effects,ranking=statistics(cells,cfg['repeats'])
+        # Older completed protected reports retain their original three contrast families.
+        contrast_metrics=cfg.get('contrast_metrics',CONTRAST_METRICS[:3])
+        stats,contrasts,effects,ranking=statistics(cells,cfg['repeats'],contrast_metrics)
         if json.loads((run/'bootstrap.json').read_text())!=stats:raise ValueError('Bootstrap differs on recomputation')
         compare('contrasts.csv',contrasts);compare('architecture_effects.csv',effects);compare('ranking.csv',ranking)
         compare('aggregates.csv',[{'group':r['group'],'defense_index':r['defense_index'],'scenario_count':r['scenario_count'],

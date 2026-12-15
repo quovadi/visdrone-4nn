@@ -22,6 +22,7 @@ from defenses.transfer_metrics import summarize, per_class, bootstrap_values
 from defenses.transfer_report import statistics
 from defenses.transfer_matrix import evaluate_matrix, verify_session, generate_report
 from defenses.transfer_smoke import fixtures, live_smoke
+from defenses.transfer_parity import validate_clean_caches
 from defenses.transfer_cli import main
 from defenses.preprocessing import GRID
 from training.checkpoint import write_json
@@ -153,6 +154,24 @@ def test_archive_and_unpacked_preflight_same_frozen_data(prepared):
     assert len(unpacked['defenses'])==48 and len(unpacked['cache_rows'])==16
 
 
+def test_actual_kaggle_screening_publication_layout(prepared,tmp_path):
+    root,args=prepared;s,r,o,loader=args
+    mounted=tmp_path/'visdrone-stage5-patch-preprocessing-defense-v2'
+    artifacts=mounted/'results'
+    shutil.copytree(o['screening_root'],artifacts)
+    # Outer publication/session metadata must never be treated as artifact paths.
+    for name in ('final_manifest.json','SHA256SUMS.json','config.json'):
+        write_json(mounted/name,{'outer_publication':True})
+    write_json(artifacts/'manifest.json',{'publication_inventory':'synthetic layout fixture'})
+    changed={**o,'screening_root':str(artifacts)}
+    context=preflight(s,r,changed,root/'kaggle-layout',root/'kaggle-layout-backup',loader)
+    assert context['screening_root']==str(artifacts.resolve())
+    with pytest.raises(ValueError,match='Checksum mismatch'):
+        preflight(s,r,{**o,'screening_root':str(mounted)},root/'wrong-layout',root/'wrong-layout-backup',loader)
+    defaults=json.loads((Path(__file__).parents[1]/'configs'/'patch_transfer_defense.json').read_text())
+    assert defaults['screening_root'].endswith('/visdrone-stage5-patch-preprocessing-defense-v2/results')
+
+
 def test_live_smoke_and_cache_contracts(prepared):
     root,args=prepared;context=context_for(root,args,'cache');protocol=make_protocol(context)
     key=('convnext_nano','tinyvit',.05,6)
@@ -221,6 +240,9 @@ def test_complete_protected_matrix_resume_backup_and_portable_verification(prepa
     root,args=prepared;s,r,o,loader=args
     output,backup=root/'matrix',root/'matrix-backup'
     before={str(p):file_digest(p) for p in (root/'inputs').rglob('*') if p.is_file()}
+    parity_context=preflight(s,r,o,output,backup,loader)
+    parity=validate_clean_caches(parity_context,output,loader)
+    parity_path=parity['cache_parity']
     calls=[];queries={};seen=set()
     def evaluator(key,model,data,context,protocol,cache,patch,where):
         calls.append(key)
@@ -233,7 +255,7 @@ def test_complete_protected_matrix_resume_backup_and_portable_verification(prepa
             model.register_forward_hook(lambda m,a,b:queries.__setitem__(key[1],queries.get(key[1],0)+len(a[0])))
         return evaluate_fixed(key,model,data,context,protocol,cache,patch,where)
     with pytest.raises(RuntimeError,match='controlled interrupt'):
-        evaluate_matrix(s,r,o,output,backup,loader=loader,evaluator=evaluator)
+        evaluate_matrix(s,r,o,output,backup,loader=loader,evaluator=evaluator,cache_parity=parity_path)
     session=next((output/'sessions').iterdir())
     progress=json.loads((session/'progress.json').read_text())
     assert len(progress['cells'])==97 and len(progress['caches'])==16
@@ -249,13 +271,14 @@ def test_complete_protected_matrix_resume_backup_and_portable_verification(prepa
             arguments[0].register_forward_hook(lambda m,a,b:queries.__setitem__(key[1],queries.get(key[1],0)+len(a[0])))
         seen.add(key)
         return evaluate_fixed(key,*arguments)
-    result=evaluate_matrix(s,r,o,output,backup,loader=loader,evaluator=rest)
+    result=evaluate_matrix(s,r,o,output,backup,loader=loader,evaluator=rest,cache_parity=parity_path)
     assert result['cells']==240 and result['reused']==96 and result['new']==144
     assert len(seen)==143 and sum(queries.values())==144*2 # Only patched queries; clean predictions cached.
     assert verify_session(session)==result
     assert verify_session(backup/'sessions'/session.name,backup,recompute=False)==result
     protocol,cells,caches=validate_matrix(output/result['matrix'])
     assert len(cells)==240 and len(caches)==16
+    assert result['cache_parity_manifest_sha256']==parity['manifest_sha256']
     for cell in cells:
         if provenance_kind(cell['key'])!='new_off_diagonal_defense':
             assert cell['timing']['new_measurement'] is None and cell['timing']['clean_measurement'] is None
@@ -263,7 +286,7 @@ def test_complete_protected_matrix_resume_backup_and_portable_verification(prepa
     for name,count in [('summary.csv',240),('predictions.csv',480),('per_class.csv',2400)]:
         with (output/result['report']/name).open() as stream:assert len(list(csv.DictReader(stream)))==count
     assert before=={str(p):file_digest(p) for p in (root/'inputs').rglob('*') if p.is_file()}
-    assert evaluate_matrix(s,r,o,output,backup,loader=loader,evaluator=lambda *a:pytest.fail('must reuse'))==result
+    assert evaluate_matrix(s,r,o,output,backup,loader=loader,evaluator=lambda *a:pytest.fail('must reuse'),cache_parity=parity_path)==result
     restored=tmp_path/'restored'
     with zipfile.ZipFile(session/'results.zip') as archive:
         assert not any(name.endswith('.pt') or '/images/' in name for name in archive.namelist())
