@@ -173,7 +173,7 @@ def preflight(settings, registry, options, output, backup, loader=classifier):
         timing = cell['timing']
         if (not timing['deterministic_algorithms'] or timing['cuda_matmul_allow_tf32']
                 or timing['cudnn_allow_tf32'] or timing['cudnn_benchmark']
-                or not synthetic and (timing['device'] != 'cuda' or cell_cfg['provenance']['cuda_runtime'] != torch.version.cuda)):
+                or not synthetic and (torch.device(timing['device']).type != 'cuda' or cell_cfg['provenance']['cuda_runtime'] != torch.version.cuda)):
             raise ValueError('Incompatible historical deterministic/FP32 settings')
         if name in hardware and hardware[name] != timing['device_name']:
             raise ValueError('Historical target hardware changed across conditions')
