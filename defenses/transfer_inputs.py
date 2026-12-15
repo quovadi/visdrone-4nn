@@ -19,6 +19,7 @@ from defenses.preprocessing import GRID, Defense
 from defenses.transfer_artifacts import verify_tree, tree_inventory, tree_digest
 from training.consistency import file_digest
 from training.storage import check_separate
+from defenses.transfer_runtime import original_runtime
 
 INDICES = (0, 3, 4, 6, 14)
 EXPECTED = (Defense(), Defense('gaussian', 5, 1.), Defense('gaussian', 5, 1.5),
@@ -195,6 +196,7 @@ def preflight(settings, registry, options, output, backup, loader=classifier):
                 'manifest_sha256': cell['manifest_sha256'], 'run_id': Path(cell['run']).name})
     if len(reused) != 48 or len(cache_rows) != 16:
         raise ValueError('Expected exactly 48 diagonal defenses and 16 validated clean caches')
+    runtime_bridges = {}
     for key, cell in original_cells.items():
         # Original algorithm provenance anchors FP32 rendering/inference, no invented timing flags.
         if not synthetic:
@@ -203,9 +205,9 @@ def preflight(settings, registry, options, output, backup, loader=classifier):
                 same_file(Path(__file__).resolve().parents[1]/'attacks'/name, recorded['attack_source_sha256']['attacks/'+name])
             if recorded['cuda_runtime'] != torch.version.cuda:
                 raise ValueError('Original CUDA runtime differs')
-            for name in ('torch','torchvision','timm'):
-                if recorded['versions'][name] != importlib.metadata.version(name):
-                    raise ValueError('Original classifier numerical runtime differs')
+            runtime_bridges[key_string((*key,0))] = original_runtime(
+                {p:recorded['versions'][p] for p in ('torch','torchvision','timm')},
+                {p:importlib.metadata.version(p) for p in ('torch','torchvision','timm')})
     estimate = settings['samples'] * 240 * 2400 * 4 + 128*1024**2
     free = []
     for location in (output, backup):
@@ -213,13 +215,14 @@ def preflight(settings, registry, options, output, backup, loader=classifier):
         free.append(shutil.disk_usage(location).free)
     if min(free) < estimate:
         raise OSError('Insufficient disk space for protected results, backup and ZIP')
-    inputs = {'original_tree_sha256': tree_digest(original_files), 'original_files': original_files,
+    identity_diagonals = {c['scenario']: c['rows'] for c in screened if c['defense_index']==0}
+    inputs = {'identity_diagonal_sha256':{k:canonical_hash(v) for k,v in identity_diagonals.items()}, 'original_runtime_bridges':runtime_bridges, 'original_tree_sha256': tree_digest(original_files), 'original_files': original_files,
               'screening_protocol_sha256': old['sha256'], 'screening_manifest_sha256': options['screening_manifest_sha256'],
               'report_manifest_sha256': options['report_manifest_sha256'], 'source_image_sha256': images,
               'baseline': context['descriptor'], 'historical_grid': descriptor['grid'], 'cache_hardware': hardware,
               'historical_evaluations': {key_string((k[0],k[1],k[2],0)): c['manifest_sha256'] for k,c in original_cells.items()},
               'historical_defenses': {key_string(k): c['manifest_sha256'] for k,c in reused.items()}}
-    return {'baseline': context, 'original': original_cells, 'defenses': reused, 'cache_rows': cache_rows,
+    return {'identity_diagonals':identity_diagonals, 'baseline': context, 'original': original_cells, 'defenses': reused, 'cache_rows': cache_rows,
             'cache_origins': cache_origins, 'historical_root': str(original), 'screening_root': str(root),
             'inputs': inputs, 'settings': settings, 'options': options,
             'disk': {'required_bytes': estimate, 'free_bytes': min(free)}}

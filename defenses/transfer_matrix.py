@@ -18,6 +18,7 @@ from defenses.transfer_protocol import make_protocol, cell_record, validate_matr
 from defenses.transfer_evaluation import publish_cache, read_cache, import_cell, evaluate_fixed
 from defenses.transfer_report import build_report, validate_report
 from defenses.transfer_parity import read_cache_parity, runtime_record
+from defenses.transfer_identity import read_identity_parity
 from training.checkpoint import write_json, atomic_save
 from training.consistency import file_digest
 from training.run import seed_everything
@@ -44,7 +45,7 @@ def collect(output,protocol):
     return cells,caches
 
 
-def open_session(output,protocol,requested=None,cache_parity_sha256=None):
+def open_session(output,protocol,requested=None,cache_parity_sha256=None,identity_parity_sha256=None):
     base=Path(output)/'sessions'
     if requested is None:
         candidates=[p for p in base.glob('*') if (p/'config.json').is_file()
@@ -55,11 +56,13 @@ def open_session(output,protocol,requested=None,cache_parity_sha256=None):
         run=Path(requested).resolve()
         cfg=json.loads((run/'config.json').read_text())
         if (run.parent!=base or cfg['protocol']!=protocol
-                or cfg.get('cache_parity_manifest_sha256')!=cache_parity_sha256):
-            raise ValueError('Resume protocol/path/cache-parity result differs')
+                or cfg.get('cache_parity_manifest_sha256')!=cache_parity_sha256
+                or cfg.get('identity_parity_manifest_sha256')!=identity_parity_sha256):
+            raise ValueError('Resume protocol/path/cache-parity/Identity parity result differs')
         return run
     return create(output,'sessions',{'protocol':protocol,'protocol_sha256':protocol['sha256'],
-                                     'cache_parity_manifest_sha256':cache_parity_sha256})
+                                     'cache_parity_manifest_sha256':cache_parity_sha256,
+                                     'identity_parity_manifest_sha256':identity_parity_sha256})
 
 
 def verify_session(session,root=None,recompute=True):
@@ -78,6 +81,10 @@ def verify_session(session,root=None,recompute=True):
         if (cfg.get('cache_parity_manifest_sha256')!=matrix_cfg['cache_parity_manifest_sha256']
                 or result.get('cache_parity_manifest_sha256')!=matrix_cfg['cache_parity_manifest_sha256']):
             raise ValueError('Session/cache-parity publication binding differs')
+    if 'identity_validation' in protocol['descriptor']:
+        identity_sha=json.loads((matrix/'config.json').read_text())['identity_parity_manifest_sha256']
+        if cfg.get('identity_parity_manifest_sha256')!=identity_sha or result.get('identity_parity_manifest_sha256')!=identity_sha:
+            raise ValueError('Session Identity parity binding differs')
     samples=protocol['descriptor']['inputs']['baseline']['settings']['samples']
     if (cfg['protocol']!=protocol or cfg['protocol_sha256']!=protocol['sha256'] or result.get('cells')!=240
             or result.get('state')!='completed' or result.get('reused')!=96 or result.get('new')!=144
@@ -128,7 +135,7 @@ def mirror_session(session,backup):
 
 
 def evaluate_matrix(settings,registry,options,output,backup,*,session=None,loader=classifier,evaluator=evaluate_fixed,
-                    cache_parity=None):
+                    cache_parity=None,identity_parity=None):
     output,backup=Path(output).resolve(),Path(backup).resolve()
     protect(settings,registry,options,output,backup)
     with exclusive_lock(output/'.protected.lock'):
@@ -138,11 +145,15 @@ def evaluate_matrix(settings,registry,options,output,backup,*,session=None,loade
             raise ValueError('Full compatible clean-cache parity is required before matrix/resume; run cache-parity')
         read_cache_parity(cache_parity,protocol,actual_runtime=runtime_record(settings['device']))
         parity_sha=file_digest(Path(cache_parity)/'run_manifest.json')
-        session=open_session(output,protocol,session,parity_sha)
+        if identity_parity is None:raise ValueError('Successful Identity parity is required before matrix/resume')
+        read_identity_parity(identity_parity,protocol,actual_runtime=runtime_record(settings['device']))
+        identity_sha=file_digest(Path(identity_parity)/'run_manifest.json')
+        session=open_session(output,protocol,session,parity_sha,identity_sha)
         if (session/'final_manifest.json').exists():
             result=verify_session(session);mirror_session(session,backup);return result
         try:
             backup_bundle(cache_parity,backup)
+            backup_bundle(identity_parity,backup)
             write_json(session/'status.json',{'state':'running','updated_utc':now()})
             # Missing whole committed bundles can be restored; existing corruption is never replaced.
             if (session/'progress.json').exists():
@@ -212,7 +223,9 @@ def evaluate_matrix(settings,registry,options,output,backup,*,session=None,loade
                 same_file(report/'run_manifest.json',publications['report_manifest_sha256']);verify(report,'reports')
                 validate_report(report,ordered)
             else:
-                matrix=create(output,'matrices',{'protocol':protocol,'cache_parity_manifest_sha256':parity_sha})
+                matrix=create(output,'matrices',{'protocol':protocol,'cache_parity_manifest_sha256':parity_sha,
+                    'identity_parity_manifest_sha256':identity_sha})
+                copy_publication(identity_parity,matrix/'identity_parity')
                 copy_publication(cache_parity,matrix/'cache_parity')
                 write_json(matrix/'inventory.json',[{'key':list(c['key']),'path':f'cells/{Path(c["run"]).name}',
                     'manifest_sha256':c['manifest_sha256'],'provenance_kind':provenance_kind(c['key'])} for c in ordered])
@@ -230,7 +243,7 @@ def evaluate_matrix(settings,registry,options,output,backup,*,session=None,loade
             backup_bundle(matrix,backup);backup_bundle(report,backup)
             entries=package(session/'results.zip',[Path(c['run']) for c in ordered]+list(caches.values())+[matrix,report])
             result={**publications,'state':'completed','cells':240,'reused':96,'new':144,
-                'cache_parity_manifest_sha256':parity_sha,
+                'cache_parity_manifest_sha256':parity_sha,'identity_parity_manifest_sha256':identity_sha,
                 'predictions':240*settings['samples'],'per_class_rows':2400,'new_predictions':144*settings['samples'],
                 'session':f'sessions/{session.name}','archive':f'sessions/{session.name}/results.zip',
                 'archive_sha256':file_digest(session/'results.zip'),'archive_entries':entries,

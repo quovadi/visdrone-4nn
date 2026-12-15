@@ -153,7 +153,7 @@ check is sealed with `summary.passed=false`: a completed DIAGNOSTIC is not a
 successful parity proof. Incomplete errors retain an unsealed failed diagnostic
 and its committed prediction prefix. Nothing regenerates or replaces old caches.
 
-`matrix` and `resume` require `--cache-parity /exact/cache-parities/UUID`, verified
+`matrix` and `resume` require `--identity-parity` and `--cache-parity /exact/cache-parities/UUID`, verified
 against the current protocol, all16 contracts/checkpoints and actual current
 hardware/runtime. Missing/failed/synthetic-for-real/incompatible results are
 rejected before session creation. The selected manifest SHA binds the session
@@ -237,8 +237,8 @@ The ready notebook is `notebooks/07_protected_patch_transfer.ipynb`. It uses
 Setup, all dataset pins, preflight, a small live smoke, full cache parity, matrix, verification,
 backup, optional report rebuild and manual private publication are separate cells.
 Full matrix and publication require explicit notebook flags; neither runs in Codex.
-The notebook refuses to enable the matrix until BOTH the small off-diagonal Median
-CUDA smoke and the full 16384-prediction CUDA parity diagnostic have succeeded
+The notebook refuses to enable the matrix until the small off-diagonal Median CUDA smoke, original Identity parity,
+and full 16384-prediction clean-cache CUDA parity diagnostic have succeeded
 under the preflight protocol. These diagnostics are separate operations.
 
 ```bash
@@ -246,8 +246,8 @@ python -m defenses.transfer_cli preflight
 python -m defenses.transfer_cli smoke --max-samples 4
 python -m defenses.transfer_cli cache-parity
 # Use the exact successful cache_parity path printed above (never a failed diagnostic).
-python -m defenses.transfer_cli matrix --cache-parity /kaggle/working/stage5-protected-transfer/cache-parities/PARITY_UUID
-python -m defenses.transfer_cli resume --session /kaggle/working/stage5-protected-transfer/sessions/SESSION_UUID --cache-parity /kaggle/working/stage5-protected-transfer/cache-parities/PARITY_UUID
+python -m defenses.transfer_cli matrix --identity-parity /kaggle/working/stage5-protected-transfer/identity-parities/IDENTITY_UUID --cache-parity /kaggle/working/stage5-protected-transfer/cache-parities/PARITY_UUID
+python -m defenses.transfer_cli resume --session /kaggle/working/stage5-protected-transfer/sessions/SESSION_UUID --identity-parity /kaggle/working/stage5-protected-transfer/identity-parities/IDENTITY_UUID --cache-parity /kaggle/working/stage5-protected-transfer/cache-parities/PARITY_UUID
 python -m defenses.transfer_cli verify --session /kaggle/working/stage5-protected-transfer/sessions/SESSION_UUID
 python -m defenses.transfer_cli backup --session /kaggle/working/stage5-protected-transfer/sessions/SESSION_UUID --backup-root /kaggle/working/stage5-protected-transfer-backup
 python -m defenses.transfer_cli verify --session /kaggle/working/stage5-protected-transfer-backup/sessions/SESSION_UUID --root /kaggle/working/stage5-protected-transfer-backup
@@ -371,3 +371,73 @@ retain device/runtime evidence and verify GPU cases actually ran.
 Real mounts/pins, T4 identity/cache parity, resource use and defense effectiveness
 still require Kaggle validation. No training, adaptive attacks or full real matrix
 is executed during implementation.
+
+
+## Historical timm runtime bridge (PR11 follow-up)
+
+Original 48 Identity evaluations recorded torch2.11.0+cu130,
+torchvision0.26.0+cu130, timm1.0.30, CUDA13.0; original NumPy/Pillow were NOT
+recorded and are not invented. Defense v2 and the new experiment retain timm1.0.22
+(and their exact recorded torch/torchvision/NumPy/Pillow/CUDA/codec versions).
+The notebook explicitly installs `timm==1.0.22` with `--no-deps` after setup,
+so this does not change CUDA/PyTorch dependencies. Only this explicit 1.0.30→1.0.22 transition is conditionally bridgeable; any other
+runtime difference fails. Exact matching histories still require Identity parity.
+All existing source, checkpoint, patch, geometry, normalization, deterministic,
+TF32, T4/hardware, subset, placements and artifact integrity checks remain intact.
+
+Preflight now reports `structural_passed`, `runtime_bridge=pending_identity_parity`,
+`research_authorized=false`. It establishes structural/component validity and
+12 exact diagonal Identity agreements through pinned v2/original artifacts;
+it does NOT establish numerical compatibility for 36 off-diagonal conditions.
+
+Run the separate diagnostic before research:
+
+```bash
+python -m defenses.transfer_cli preflight
+python -m pytest -q tests/test_median_preprocessing.py
+python -m defenses.transfer_cli smoke --max-samples 4
+python -m defenses.transfer_cli identity-parity
+python -m defenses.transfer_cli cache-parity
+python -m defenses.transfer_cli matrix --identity-parity /kaggle/working/stage5-protected-transfer/identity-parities/IDENTITY_UUID --cache-parity /kaggle/working/stage5-protected-transfer/cache-parities/CACHE_UUID
+python -m defenses.transfer_cli resume --session /kaggle/working/stage5-protected-transfer/sessions/SESSION_UUID --identity-parity /kaggle/working/stage5-protected-transfer/identity-parities/IDENTITY_UUID --cache-parity /kaggle/working/stage5-protected-transfer/cache-parities/CACHE_UUID
+```
+
+Identity parity verifies all original clean references agree for each target,
+then reproduces 4×1024 clean predictions and 36×1024 off-diagonal patched
+predictions: **4096 + 36864 = 40960 new diagnostic predictions**. Identity is
+applied before PixelModel normalization; original source patches, coordinates,
+batch4, full cohort, FP32, strict determinism and disabled TF32 are preserved.
+No patch optimization, new placement or historical cache replacement occurs.
+All ordered predictions must match, even a single mismatch fails closed.
+These predictions do not add research cells: accounting stays 96 reused/144 new.
+
+`identity-parities/UUID` contains original `references.json`, `diagonals.json`,
+per-example `predictions.csv`, the existing committed-prefix journal,
+`summary.json`, `mismatches.json`, `models.json`, full protocol/configuration and
+manifest. Original runtime bridge records and all original/v2 references, source
+and implementation digests, model/patch/cohort/placement hashes and current
+hardware/runtime are bound by the protocol. Pre/post model states and numerical
+policy are checked. Complete mismatching diagnostics are sealed with passed=false;
+incomplete errors retain failed unsealed prefixes. Both are rejected as proofs.
+
+Matrix/resume require BOTH compatible successful proofs, checked against current
+hardware/runtime and protocol before session creation. Both manifest hashes bind
+session/config/result and both bundles are embedded verbatim inside the final
+matrix and portable publication. CPU-only verification of the publication needs
+no models/source pixels/current GPU. Retain the SAME two proofs on resume; restore
+their original UUID bundles from verified backups. Changed implementation hashes
+require NEW diagnostics/session; old artifacts are never migrated or rewritten.
+There is no dependency from either diagnostic to a research session or to the
+other diagnostic, avoiding circular authorization.
+
+The notebook enforces structural preflight, separate Median smoke, successful real
+Identity parity (4096/36864) and clean-cache parity (16384) before explicit opt-in.
+CPU fixtures are synthetic two-object cohorts (8/72 Identity predictions) and
+are not evidence for the real T4 runtime bridge. Real Kaggle validation remains
+mandatory. Only targeted regression/integration tests are run for this follow-up.
+
+A successful bridge establishes ordered classification agreement for these fixed
+checkpoints, patches,1024 objects and historical placements. It does not establish
+logit equality or numerical equivalence on unseen inputs. Historical NumPy/Pillow
+versions remain unknown; exact agreement of the prescribed predictions is the
+empirical evidence, not an invented version history.

@@ -23,6 +23,7 @@ from defenses.transfer_report import statistics
 from defenses.transfer_matrix import evaluate_matrix, verify_session, generate_report
 from defenses.transfer_smoke import fixtures, live_smoke
 from defenses.transfer_parity import validate_clean_caches
+from defenses.transfer_identity import validate_identity, read_identity_parity
 from defenses.transfer_cli import main
 from defenses.preprocessing import GRID
 from training.checkpoint import write_json
@@ -243,6 +244,8 @@ def test_complete_protected_matrix_resume_backup_and_portable_verification(prepa
     parity_context=preflight(s,r,o,output,backup,loader)
     parity=validate_clean_caches(parity_context,output,loader)
     parity_path=parity['cache_parity']
+    identity=validate_identity(parity_context,output,loader)
+    identity_path=identity['identity_parity']
     calls=[];queries={};seen=set()
     def evaluator(key,model,data,context,protocol,cache,patch,where):
         calls.append(key)
@@ -255,7 +258,7 @@ def test_complete_protected_matrix_resume_backup_and_portable_verification(prepa
             model.register_forward_hook(lambda m,a,b:queries.__setitem__(key[1],queries.get(key[1],0)+len(a[0])))
         return evaluate_fixed(key,model,data,context,protocol,cache,patch,where)
     with pytest.raises(RuntimeError,match='controlled interrupt'):
-        evaluate_matrix(s,r,o,output,backup,loader=loader,evaluator=evaluator,cache_parity=parity_path)
+        evaluate_matrix(s,r,o,output,backup,loader=loader,evaluator=evaluator,cache_parity=parity_path,identity_parity=identity_path)
     session=next((output/'sessions').iterdir())
     progress=json.loads((session/'progress.json').read_text())
     assert len(progress['cells'])==97 and len(progress['caches'])==16
@@ -271,7 +274,7 @@ def test_complete_protected_matrix_resume_backup_and_portable_verification(prepa
             arguments[0].register_forward_hook(lambda m,a,b:queries.__setitem__(key[1],queries.get(key[1],0)+len(a[0])))
         seen.add(key)
         return evaluate_fixed(key,*arguments)
-    result=evaluate_matrix(s,r,o,output,backup,loader=loader,evaluator=rest,cache_parity=parity_path)
+    result=evaluate_matrix(s,r,o,output,backup,loader=loader,evaluator=rest,cache_parity=parity_path,identity_parity=identity_path)
     assert result['cells']==240 and result['reused']==96 and result['new']==144
     assert len(seen)==143 and sum(queries.values())==144*2 # Only patched queries; clean predictions cached.
     assert verify_session(session)==result
@@ -279,6 +282,7 @@ def test_complete_protected_matrix_resume_backup_and_portable_verification(prepa
     protocol,cells,caches=validate_matrix(output/result['matrix'])
     assert len(cells)==240 and len(caches)==16
     assert result['cache_parity_manifest_sha256']==parity['manifest_sha256']
+    assert result['identity_parity_manifest_sha256']==identity['manifest_sha256']
     for cell in cells:
         if provenance_kind(cell['key'])!='new_off_diagonal_defense':
             assert cell['timing']['new_measurement'] is None and cell['timing']['clean_measurement'] is None
@@ -286,7 +290,7 @@ def test_complete_protected_matrix_resume_backup_and_portable_verification(prepa
     for name,count in [('summary.csv',240),('predictions.csv',480),('per_class.csv',2400)]:
         with (output/result['report']/name).open() as stream:assert len(list(csv.DictReader(stream)))==count
     assert before=={str(p):file_digest(p) for p in (root/'inputs').rglob('*') if p.is_file()}
-    assert evaluate_matrix(s,r,o,output,backup,loader=loader,evaluator=lambda *a:pytest.fail('must reuse'),cache_parity=parity_path)==result
+    assert evaluate_matrix(s,r,o,output,backup,loader=loader,evaluator=lambda *a:pytest.fail('must reuse'),cache_parity=parity_path,identity_parity=identity_path)==result
     restored=tmp_path/'restored'
     with zipfile.ZipFile(session/'results.zip') as archive:
         assert not any(name.endswith('.pt') or '/images/' in name for name in archive.namelist())
@@ -319,3 +323,58 @@ def test_cuda_single_off_diagonal_median_cell(prepared):
     patch,_=load_patch(context['baseline']['patches'][(key[0],key[2])]['path'])
     run=evaluate_fixed(key,model,data,context,protocol,cache,patch,root/'cuda')
     assert read_cell(run,protocol)[3]['new_measurement']['device'].startswith('cuda')
+
+
+def test_original_identity_parity_complete_portable_and_mismatch(prepared,tmp_path):
+    root,args=prepared;context=context_for(root,args,'identity-check');protocol=make_protocol(context)
+    result=validate_identity(context,root/'identity-proof',args[3])
+    run=Path(result['identity_parity'])
+    cfg,summary=read_identity_parity(run,protocol)
+    assert summary['passed'] and summary['clean_predictions']==8 and summary['patched_predictions']==72
+    assert summary['diagonal_conditions_verified']==12 and summary['off_diagonal_conditions']==36
+    relocated=tmp_path/'relocated-proof';shutil.copytree(run,relocated)
+    assert read_identity_parity(relocated,protocol)==(cfg,summary)
+    # Any tampering, including a single comparison, invalidates a sealed proof.
+    csv_path=relocated/'predictions.csv';csv_path.write_text(csv_path.read_text().replace(',0,0,True',',0,1,False',1))
+    with pytest.raises(ValueError):read_identity_parity(relocated,protocol)
+    def wrong(*a):
+        model,cfg,info=args[3](*a)
+        with torch.no_grad():model.classifier.bias[1]=3
+        return model,cfg,info
+    with pytest.raises(ValueError,match='sealed diagnostics'):
+        validate_identity(context,root/'identity-mismatch',wrong)
+    failed=next((root/'identity-mismatch/identity-parities').iterdir())
+    assert (failed/'run_manifest.json').exists()
+    assert read_identity_parity(failed,protocol,require_pass=False)[1]['mismatches']>0
+    used=[False]
+    def single(*a):
+        model,cfg,info=args[3](*a)
+        def hook(m,args,logits):
+            if not used[0]:
+                used[0]=True;logits=logits.clone();logits[0,1]=100
+            return logits
+        model.classifier.register_forward_hook(hook)
+        return model,cfg,info
+    with pytest.raises(ValueError,match='sealed diagnostics'):
+        validate_identity(context,root/'identity-single-mismatch',single)
+    single_run=next((root/'identity-single-mismatch/identity-parities').iterdir())
+    assert read_identity_parity(single_run,protocol,require_pass=False)[1]['mismatches']==1
+    with pytest.raises(ValueError,match='100%'):read_identity_parity(failed,protocol)
+
+
+def test_identity_proof_required_and_resume_binding(prepared,tmp_path):
+    from defenses.transfer_matrix import open_session
+    root,args=prepared
+    context=preflight(*args[:3],root/'identity-gate-matrix',root/'identity-gate-backup',args[3]);protocol=make_protocol(context)
+    proof=validate_identity(context,root/'identity-gate-proof',args[3])
+    run=Path(proof['identity_parity'])
+    foreign=copy.deepcopy(protocol);foreign['sha256']='0'*64
+    with pytest.raises(ValueError):read_identity_parity(run,foreign)
+    with pytest.raises(FileNotFoundError):read_identity_parity(tmp_path/'missing',protocol)
+    session=open_session(tmp_path/'sessions-root',protocol,cache_parity_sha256='a'*64,identity_parity_sha256=proof['manifest_sha256'])
+    with pytest.raises(ValueError,match='Resume'):
+        open_session(tmp_path/'sessions-root',protocol,session,'a'*64,'b'*64)
+    parity=validate_clean_caches(context,root/'identity-gate-proof',args[3])
+    with pytest.raises(ValueError,match='Identity parity is required'):
+        evaluate_matrix(*args[:3],root/'identity-gate-matrix',root/'identity-gate-backup',loader=args[3],cache_parity=parity['cache_parity'])
+    assert not (root/'identity-gate-matrix/sessions').exists()

@@ -34,6 +34,8 @@ def make_protocol(context):
             'predictions': 16*context['settings']['samples'], 'batch_size': context['settings']['batch_size'],
             'precision': 'fp32', 'deterministic': True, 'warn_only': False, 'tf32': False},
         'prediction_diagnostics': 'committed-csv-prefix-v1',
+        'identity_validation': {'version':1,'diagonal_conditions':12,'off_diagonal_conditions':36,
+            'clean_predictions':4*context['settings']['samples'],'patched_predictions':36*context['settings']['samples']},
         'reused_evaluation_version': 2, 'inputs': inputs, 'defense_indices': list(INDICES),
         'synthetic': context['settings']['synthetic'], 'clean_contracts': contracts,
         'original_rows_sha256': {key_string((*k,0)): canonical_hash(v['rows']) for k,v in context['original'].items()},
@@ -63,6 +65,10 @@ def validate_matrix(run, root=None, sealed=True):
         from defenses.transfer_parity import read_cache_parity
         same_file(run/'cache_parity'/'run_manifest.json',cfg['cache_parity_manifest_sha256'])
         read_cache_parity(run/'cache_parity',protocol)
+    if 'identity_validation' in d:
+        from defenses.transfer_identity import read_identity_parity
+        same_file(run/'identity_parity'/'run_manifest.json',cfg['identity_parity_manifest_sha256'])
+        read_identity_parity(run/'identity_parity',protocol)
     entries=json.loads((run/'inventory.json').read_text())
     if [tuple(e['key']) for e in entries]!=plan():
         raise ValueError('Incomplete/reordered 240-cell grid')

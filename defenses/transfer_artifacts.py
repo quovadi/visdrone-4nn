@@ -16,6 +16,8 @@ from training.storage import check_separate
 
 SCHEMA = 'protected-patch-transfer-v1'
 REQUIRED = {
+    'identity-parities': {'diagonals.json','references.json','predictions.csv','summary.json','mismatches.json','models.json',
+                          'predictions.partial.csv','diagnostic_prefix.json'},
     'cache-parities': {'predictions.csv', 'subset.json', 'summary.json', 'mismatches.json', 'models.json',
                        'predictions.partial.csv', 'diagnostic_prefix.json'},
     'smokes': {'diagnostics.json'},
