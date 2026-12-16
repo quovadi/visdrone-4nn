@@ -62,7 +62,7 @@ def preflight(root,settings,output,backup,registry=None,loader=classifier,*,pins
     if selection['subset_sha256']!=old['settings']['subset_sha256'] or canonical_hash(selection['objects'])!=selection['subset_sha256'] or selection['size']!=n:
         raise ValueError('Frozen cohort mismatch')
     for o in selection['objects']:
-        if o!=population['objects'][o['index_row']]:raise ValueError('Frozen object differs')
+        if canonical_hash(o)!=canonical_hash(population['objects'][o['index_row']]):raise ValueError('Frozen object differs')
     records=[pop[o['index_row']] for o in selection['objects']]
     check_separate(Path(settings['root']),output);check_separate(Path(settings['root']),backup)
     for name,sha in d['inputs']['source_image_sha256'].items():

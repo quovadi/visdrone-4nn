@@ -168,11 +168,12 @@ def test_cache_reproduction_against_historical_protocol(tmp_path,monkeypatch):
     parity.read_cache_parity(result['proof'],hp)
 
 
-def test_preflight_rejects_cache_and_checkpoint_changes(context,tmp_path,monkeypatch):
+@pytest.mark.parametrize('box_type',(tuple,list))
+def test_preflight_rejects_cache_and_checkpoint_changes(context,tmp_path,monkeypatch,box_type):
     import defenses.placement_inputs as mod
     ctx,loader,_=context;d=ctx['protocol']['descriptor'];root=Path(d['settings']['root'])
     train=root/'train.json';val=root/'validation.json';train.write_text('[]');val.write_text('[]')
-    objects=[dict(sample_id=f'sample{i}',index_row=i,image='val.png',box=[0,0,16,16],line=i+1,label=i) for i in range(2)]
+    objects=[dict(sample_id=f'sample{i}',index_row=i,image='val.png',box=box_type([0,0,16,16]),line=i+1,label=i) for i in range(2)]
     selection={'objects':objects,'subset_sha256':canonical_hash(objects),'size':2}
     first=ctx['cells'][(MODELS[0],MODELS[0],AREAS[0],0)];bundle=root/'first';bundle.mkdir();write_json(bundle/'subset.json',selection);first['run']=str(bundle)
     for t,info in ctx['targets'].items():info['info'].update(model_id='synthetic',variant='baseline-v1',training_metadata={})
@@ -196,6 +197,14 @@ def test_preflight_rejects_cache_and_checkpoint_changes(context,tmp_path,monkeyp
     output=tmp_path/'out';backup=tmp_path/'backup'
     valid=mod.preflight(ctx['root'],settings,output,backup,registry,load,pins={'test':True},proofs=ctx['proofs'])
     assert valid['authorized']
+    # subset.json has JSON lists; population may retain tuple coordinates.
+    assert isinstance(json.loads((bundle/'subset.json').read_text())['objects'][0]['box'],list)
+    for field,value in [('box',box_type([0,0,15,16])),('sample_id','foreign'),('label',9),
+                        ('image','other.png'),('line',99),('index_row',1)]:
+        previous=objects[0][field];objects[0][field]=value
+        with pytest.raises(ValueError,match='Frozen object differs'):
+            mod.preflight(ctx['root'],settings,output,backup,registry,load,pins={},proofs=ctx['proofs'])
+        objects[0][field]=previous
     monkeypatch.setattr(mod,'read_cache_parity',lambda *a,**k:(_ for _ in ()).throw(ValueError('incompatible cache')))
     with pytest.raises(ValueError,match='incompatible cache'):mod.preflight(ctx['root'],settings,output,backup,registry,load,pins={},proofs=ctx['proofs'])
     changed=copy.deepcopy(registry);changed['models'][MODELS[0]]['checkpoint']=str(train)
