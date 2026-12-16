@@ -142,3 +142,18 @@ reproduction test uses the real existing cache proof validator. These do not pro
 that the supplied real Dataset pins/checkpoints or T4 parity pass. Those checks
 remain mandatory on Kaggle. No real experiments, GPU tests, training, dataset
 publication or merging occur during implementation.
+
+## Input I/O and report recovery follow-up
+Only paths resolving inside /kaggle/input on a filesystem reporting ST_RDONLY
+are treated as immutable. Permission bits alone never qualify. Preflight fully
+verifies inputs; all input digests are rechecked when loading each target and
+immediately before final sealing. Writable/unknown mounts retain per-new-cell
+checks. Patch loading still validates its own manifest/content for every cell.
+
+Report attempts are built in report-attempts/<UUID> and verified before atomic
+publication to report/. Failed attempts remain for diagnosis. An old partial
+report/ is moved to a retained legacy attempt; valid completed reports are reused.
+Explicit resume from the reviewed initial e6ae343 implementation may change only
+the implementation digest map: all scientific settings, inputs and proof hashes
+must match. The original session/cell protocol stays intact; execution_update.json
+records current implementation provenance. Unknown old implementations fail closed.

@@ -132,3 +132,23 @@ def verify_report(root,cells,repeats):
     if plots!=expected:raise ValueError('Plot inventory differs')
     for name in plots:
         if not (root/name).read_bytes().startswith(b'%PDF' if name.endswith('.pdf') else b'\x89PNG\r\n\x1a\n'):raise ValueError('Invalid figure')
+
+
+def publish_report(session,cells,repeats):
+    """Keep failed attempts; only atomically publish a fully verified report."""
+    import os
+    import uuid
+    session=Path(session);report=session/'report';attempts=session/'report-attempts'
+    if report.exists():
+        try:
+            verify_report(report,cells,repeats)
+            return report
+        except (ValueError,OSError,KeyError,TypeError):
+            attempts.mkdir(exist_ok=True)
+            os.replace(report,attempts/('legacy-'+uuid.uuid4().hex))
+    attempts.mkdir(exist_ok=True)
+    attempt=attempts/uuid.uuid4().hex
+    build_report(attempt,cells,repeats)
+    verify_report(attempt,cells,repeats)
+    os.replace(attempt,report)
+    return report

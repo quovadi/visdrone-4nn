@@ -22,6 +22,7 @@ from attacks.matrix_storage import exclusive_lock, same_file
 from training.checkpoint import write_json, atomic_save
 from training.consistency import file_digest
 from training.run import seed_everything
+from defenses.placement_integrity import verify_inputs, resume_protocol
 
 FIELDS=(*OLD_FIELDS,'placement_seed')
 
@@ -143,7 +144,13 @@ def run(ctx,output,backup,session=None,loader=classifier,limit=None):
             session=matches[0] if matches else store.create(output,'sessions',{'protocol':protocol})
         session=Path(session)
         if session.resolve().parent!=output/'sessions':raise ValueError('Session must be restored under the configured output root')
-        if json.loads((session/'config.json').read_text())['protocol']!=protocol:raise ValueError('Resume protocol/proofs differ')
+        stored=json.loads((session/'config.json').read_text())['protocol']
+        if stored!=protocol:
+            current=protocol
+            protocol=resume_protocol(stored,current)
+            ctx={**ctx,'protocol':protocol}
+            if not (session/'manifest.json').exists():
+                write_json(session/'execution_update.json',{'stored_protocol_sha256':stored['sha256'],'current_protocol':current})
         if (session/'manifest.json').exists():verify_session(session);store.backup(session,backup);return session
         store.copy(ctx['root'],session/'history')
         for name,path in ctx['proofs'].items():copy_publication(path,session/f'{name}_parity')
@@ -172,15 +179,12 @@ def run(ctx,output,backup,session=None,loader=classifier,limit=None):
                     if key[4]!=42 and target!=key[1]:
                         del model
                         if torch.cuda.is_available():torch.cuda.empty_cache()
+                        verify_inputs(ctx)
                         target=key[1];info=ctx['targets'][target]
                         model,cfg,metadata=loader(info['model_run'],info['checkpoint'],protocol['descriptor']['settings']['device'])
                         if cfg!=info['data_config'] or metadata!=info['info']:raise ValueError('Target changed after preflight')
                         data=dataset(protocol['descriptor']['settings']['root'],ctx['records'],rgb_transform(cfg))
-                    # Validate actual source bytes again before each new condition.
-                    for m,info in ctx['targets'].items():
-                        same_file(info['checkpoint'],protocol['descriptor']['historical_protocol']['descriptor']['inputs']['baseline']['targets'][m]['info']['checkpoint_sha256'])
-                    for image,sha in protocol['descriptor']['historical_protocol']['descriptor']['inputs']['source_image_sha256'].items():
-                        same_file(Path(protocol['descriptor']['settings']['root'])/image,sha)
+                    verify_inputs(ctx,writable_only=True)
                     p=evaluate(key,model,data if key[4]!=42 else None,ctx,identity,session)
                     rows=validate_cell(p,protocol,ctx['cells'],identity);new_count+=key[4]!=42
                 completed[key]=rows;paths[key]=p
@@ -194,9 +198,10 @@ def run(ctx,output,backup,session=None,loader=classifier,limit=None):
                 p=paths[key]
                 entries.append({'key':list(key),'id':p.name,'sha256':file_digest(p/'manifest.json')})
             write_json(session/'inventory.json',entries)
-            from defenses.placement_report import build_report
+            from defenses.placement_report import publish_report
             cells=[{'key':k,'rows':completed[k],'run':paths[k]} for k in plan()]
-            build_report(session/'report',cells,protocol['descriptor']['bootstrap']['repeats'])
+            publish_report(session,cells,protocol['descriptor']['bootstrap']['repeats'])
+            verify_inputs(ctx)
             verify_session(session,sealed=False);store.seal(session);verify_session(session);store.backup(session,backup)
             return session
         except BaseException as e:
