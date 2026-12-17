@@ -14,6 +14,15 @@ from adversarial_training.evaluation import evaluate,save_evaluation
 from training.checkpoint import write_json
 from training.consistency import file_digest
 
+CUDA_SMOKE_SAMPLES=128
+
+def check_smoke_updates(run):
+    gen=storage.current(run);history=json.loads((gen/'history.json').read_text())
+    counts={k:history[-1]['training'][k] for k in ('planned_updates','optimizer_steps','amp_skipped_steps')}
+    print(json.dumps({'cuda_smoke_updates':counts,'run':str(run)}),flush=True)
+    if counts['optimizer_steps']<1:raise ValueError(f'No successful CUDA update; smoke not confirmed: {counts}')
+    return counts
+
 DEFAULT=Path('/kaggle/working/stage7-adversarial-training')
 
 def main(argv=None):
@@ -43,7 +52,7 @@ def main(argv=None):
             if not all((args.cohorts,args.root,args.registry)):parser.error('Explicit --cohorts --root --registry required')
             values=json.loads(args.config.read_text());mode='research'
             if args.job=='pilot':values.update(epochs=1,train_samples=512);mode='pilot'
-            if args.job=='smoke':values.update(epochs=1,train_samples=8,amp=args.amp);mode='cuda-smoke'
+            if args.job=='smoke':values.update(epochs=1,train_samples=CUDA_SMOKE_SAMPLES,amp=args.amp);mode='cuda-smoke'
             if args.job=='resume':
                 previous=json.loads((args.run/'config.json').read_text());mode=previous['mode']
                 if mode in ('pilot','cuda-smoke'):values.update(epochs=previous['contract']['configuration']['epochs'],train_samples=previous['contract']['configuration']['train_samples'],amp=previous['contract']['configuration']['amp'])
@@ -58,8 +67,7 @@ def main(argv=None):
                 run=train(config,contract,objects,args.root,registry[config.model],args.output,args.device,run=args.run if args.job=='resume' else None,backup_root=args.backup_root,prune=args.prune_resume,amp_proof_path=args.amp_proof,until_epoch=getattr(args,'until_epoch',None))
                 result={'run':str(run),'mode':mode,'status':json.loads((run/'status.json').read_text())['status']}
                 if mode=='cuda-smoke':
-                    gen=storage.current(run);history=json.loads((gen/'history.json').read_text())
-                    if history[-1]['training']['optimizer_steps']<1:raise ValueError('No successful CUDA update; smoke not confirmed')
+                    result['cuda_smoke_updates']=check_smoke_updates(run)
                     proof=storage.create(args.output,'gpu-smokes',{'mode':mode,'run':str(run)})
                     write_json(proof/'gpu_smoke.json',{'model':config.model,'group':config.group,'amp':config.amp,'batch_size':4,'runtime':contract['runtime'],'baseline_sha256':contract['baseline']['checkpoint_sha256'],'implementation':contract['implementation'],'passed':True})
                     if args.prune_resume:

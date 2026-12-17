@@ -86,7 +86,7 @@ python -m adversarial_training.cli train --cohorts "$OUT/cohorts/UUID" --root /e
 python -m adversarial_training.cli resume --run "$OUT/runs/UUID" --trusted-resume --cohorts /exact/verified/cohort/UUID --root /exact/VisDrone --registry /exact/registry.json --model convnext_nano --group adversarial-ft-v1 --device cuda --output "$OUT" --prune-resume
 ```
 
-CUDA smoke is a separately labelled8-object/one-epoch run with4 development crops.
+CUDA smoke is a separately labelled128-object/one-epoch run with4 development crops.
 Run it for BOTH groups of EACH architecture. Pilot is Nano512/one epoch for each
 group, using the existing training cohort deterministically subsampled for timing,
 not as a final model. Neither pilot nor smoke weights can become research starts
@@ -248,3 +248,8 @@ then `restore`, and resume with the original configuration and registry.
 Restored status is derived from the verified committed epoch; backup need not
 copy the local status marker. Paused research models remain ineligible for
 final evaluation until all planned epochs have committed.
+
+CUDA smoke uses 128 training crops (32 batches at batch size4). Planned, successful
+and AMP-skipped update counts are printed before success validation, including
+failed diagnostics. Zero successful updates still fails and produces no proof;
+the committed run/history remains available. GradScaler settings are unchanged.

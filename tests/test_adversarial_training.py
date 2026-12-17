@@ -214,7 +214,7 @@ def test_catalogue_preflight_rejects_foreign_baseline_and_synthetic_promotion(se
 def test_cuda_pgd_and_concat_amp_step(setup):
     *_,entry,loader,objects,make=setup
     model,_,_=loader(**entry,device='cuda');opt=torch.optim.AdamW(model.parameters(),lr=1e-5);scaler=torch.amp.GradScaler('cuda')
-    c=Config(mode='cuda-smoke',group='adversarial-ft-v1',epochs=1,train_samples=8,amp=True)
+    c=Config(mode='cuda-smoke',group='adversarial-ft-v1',epochs=1,train_samples=128,amp=True)
     result=core.train_batch(model,torch.rand(4,3,16,16,device='cuda'),torch.tensor([0,1,0,1],device='cuda'),list('abcd'),opt,scaler,c,1)
     assert result['optimizer_steps']+result['amp_skipped_steps']==1
 
@@ -241,3 +241,19 @@ def test_planned_pause_restore_resume(setup,tmp_path):
     assert torch.equal(a['rng']['torch'],b['rng']['torch'])
     with pytest.raises(ValueError,match='backup_root'):
         training.train(c,contract,objects,root,entry,tmp_path/'invalid','cpu',loader=loader,until_epoch=1)
+
+
+@pytest.mark.parametrize('successful',[0,1,32])
+def test_cuda_smoke_update_diagnostics(tmp_path,monkeypatch,capsys,successful):
+    from adversarial_training import cli
+    assert cli.CUDA_SMOKE_SAMPLES==128
+    gen=tmp_path/'generation';gen.mkdir()
+    counts={'planned_updates':32,'optimizer_steps':successful,'amp_skipped_steps':32-successful}
+    (gen/'history.json').write_text(json.dumps([{'training':counts}]))
+    monkeypatch.setattr(cli.storage,'current',lambda run:gen)
+    if successful:
+        assert cli.check_smoke_updates(tmp_path)==counts
+    else:
+        with pytest.raises(ValueError,match='No successful CUDA update'):
+            cli.check_smoke_updates(tmp_path)
+    assert json.loads(capsys.readouterr().out)['cuda_smoke_updates']==counts
