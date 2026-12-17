@@ -212,3 +212,39 @@ research-plan SHA. On a new session, restore that plan (or explicitly copy its
 SHA-verified research_plan.json from your verified backup to OUT) BEFORE starting
 a different model/group, even when not resuming weights. Different plans cannot
 be combined into a controlled comparison.
+
+## Planned epoch-boundary pauses and manual private publication
+
+`train` and `resume` accept `--until-epoch N`: an absolute epoch, not an
+additional epoch count. N must be between 1 and the original planned epochs
+and cannot precede the committed epoch. It never changes configuration,
+research plan, optimizer/scaler/RNG or best selection. `--backup-root` is
+required. At an intermediate boundary, the generation and backup are verified
+before atomic `status.json` publication (`status: paused`); CLI exits normally
+(code 0). No `completed.json` is written. N equal to planned epochs completes
+normally. A backup failure raises an error and does not report a successful
+pause; resume from the verified local generation and retry backup.
+
+```bash
+python -m adversarial_training.cli train "${COMMON[@]}" --until-epoch 1 --backup-root /kaggle/working/stage7-private --prune-resume
+python -m adversarial_training.cli backup --run "$RUN" --output /kaggle/working/stage7-private --cohorts "$COHORTS" --publication --prune-resume
+# Retain the printed publication SHA outside Kaggle. Publish THIS directory
+# directly; no second staging tree or checkpoint copy is needed.
+kaggle datasets create -p /kaggle/working/stage7-private
+# For later epochs of that same private Dataset (do not pass --public):
+kaggle datasets version -p /kaggle/working/stage7-private -m 'verified epoch 2'
+python -m adversarial_training.cli resume "${COMMON[@]}" --run "$RUN" --trusted-resume --until-epoch 2 --backup-root /kaggle/working/stage7-private --prune-resume
+```
+
+Create `dataset-metadata.json` with your private Dataset id/title/licenses in
+that directory **before** `backup --publication`, so it is included in the
+inventory. Publish only manually, after verification; repeat backup/publication
+before each upload. Use a distinct private Dataset id per independent run or
+explicitly managed backup collection, and a new version after each epoch.
+Existing matching backup files are checksum-verified and not recopied; only
+new generations are copied once. Upload itself still reads/uploads the files.
+On a new session, use `verify-unpacked` with the externally retained SHA,
+then `restore`, and resume with the original configuration and registry.
+Restored status is derived from the verified committed epoch; backup need not
+copy the local status marker. Paused research models remain ineligible for
+final evaluation until all planned epochs have committed.

@@ -86,7 +86,9 @@ def train(config,contract,objects,root,entry,output,device='cuda',**kwargs):
     with exclusive_lock(output/'.stage7.lock'):
         return _train(config,contract,objects,root,entry,output,device,**kwargs)
 
-def _train(config,contract,objects,root,entry,output,device='cuda',*,run=None,backup_root=None,prune=False,loader=classifier,development=evaluate,stop_after_epoch=None,amp_proof_path=None):
+def _train(config,contract,objects,root,entry,output,device='cuda',*,run=None,backup_root=None,prune=False,loader=classifier,development=evaluate,stop_after_epoch=None,amp_proof_path=None,until_epoch=None):
+    if until_epoch is not None and (isinstance(until_epoch,bool) or not isinstance(until_epoch,int) or not 1<=until_epoch<=config.epochs):raise ValueError('until_epoch must be within planned epochs')
+    if until_epoch is not None and backup_root is None:raise ValueError('until_epoch requires verified backup_root')
     if contract['configuration']!=config.record():raise ValueError('Training contract differs')
     if config.mode=='research' and (contract['synthetic'] or torch.device(device).type!='cuda'):raise ValueError('Research requires real CUDA inputs')
     output=Path(output).resolve();output.mkdir(parents=True,exist_ok=True)
@@ -128,7 +130,10 @@ def _train(config,contract,objects,root,entry,output,device='cuda',*,run=None,ba
         training_objects=[training_objects[i] for i in idx]
     data=dataset(root,records(training_objects),rgb_transform(cfg))
     from adversarial_training.preflight import verify_inputs
-    for epoch in range(epoch+1,config.epochs+1):
+    limit=config.epochs if until_epoch is None else until_epoch
+    if limit<epoch:raise ValueError('until_epoch precedes committed epoch')
+    backed_up=False
+    for epoch in range(epoch+1,limit+1):
         verify_inputs(contract,epoch=True)
         if (not torch.are_deterministic_algorithms_enabled() or torch.is_deterministic_algorithms_warn_only_enabled() or torch.backends.cuda.matmul.allow_tf32 or torch.backends.cudnn.allow_tf32 or torch.backends.cudnn.benchmark):raise ValueError('Training numerical policy changed')
         resources(model,run,config.amp)
@@ -159,9 +164,16 @@ def _train(config,contract,objects,root,entry,output,device='cuda',*,run=None,ba
         if improved:best={'epoch':epoch,'rank':list(selection(metric,epoch))}
         history.append({'epoch':epoch,'development':metric,'training':total})
         commit_epoch(run,model,optimizer,scaler,epoch,history,best,contract,None if improved else old/'best_weights.pt',prune)
-        if backup_root:storage.backup(run,backup_root,prune=prune)
+        if backup_root:
+            storage.backup(run,backup_root,prune=prune);backed_up=True
         print(f'COMMITTED epoch{epoch} robust={metric["robust_accuracy"]:.6f} best={best["epoch"]}',flush=True)
         if stop_after_epoch==epoch:raise InterruptedError('Controlled epoch boundary stop')
+    storage.current(run)
+    if limit<config.epochs:
+        if not backed_up:storage.backup(run,backup_root,prune=prune)
+        write_json(Path(run)/'status.json',{'status':'paused','epoch':limit,'planned_epochs':config.epochs})
+        return Path(run)
+    write_json(Path(run)/'status.json',{'status':'completed','epoch':config.epochs})
     write_json(Path(run)/'completed.json',{'epoch':config.epochs,'best':best})
     return Path(run)
 

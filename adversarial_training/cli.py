@@ -21,6 +21,7 @@ def main(argv=None):
     p=jobs.add_parser('prepare-subsets');p.add_argument('--train-index',type=Path,required=True);p.add_argument('--validation-index',type=Path,required=True);p.add_argument('--evaluation-subset',type=Path,required=True);p.add_argument('--square-subset',type=Path,required=True);p.add_argument('--output',type=Path,default=DEFAULT);p.add_argument('--train-size',type=int,default=8192)
     for name in ('preflight','smoke','pilot','train','resume'):
         p=jobs.add_parser(name);p.add_argument('--config',type=Path,default=Path('configs/adversarial_training.json'));p.add_argument('--model',default='convnext_nano');p.add_argument('--group',choices=('clean-ft-v1','adversarial-ft-v1'),default='clean-ft-v1');p.add_argument('--cohorts',type=Path);p.add_argument('--root',type=Path);p.add_argument('--registry',type=Path);p.add_argument('--device',default='cuda');p.add_argument('--output',type=Path,default=DEFAULT);p.add_argument('--backup-root',type=Path);p.add_argument('--prune-resume',action='store_true');p.add_argument('--amp-proof',type=Path)
+        if name in ('train','resume'):p.add_argument('--until-epoch',type=int)
         if name=='smoke':p.add_argument('--synthetic',action='store_true');p.add_argument('--amp',action='store_true')
         if name=='resume':p.add_argument('--run',type=Path,required=True);p.add_argument('--trusted-resume',action='store_true',required=True)
     for name in ('evaluate','evaluate-square'):
@@ -54,8 +55,8 @@ def main(argv=None):
                 if mode=='research':contract['research_plan_sha256']=freeze_plan(args.output,config,contract)
                 if mode=='cuda-smoke':
                     objects={**objects,'development':objects['development'][:4]};contract['diagnostic_development_sha']=canonical_hash(objects['development'])
-                run=train(config,contract,objects,args.root,registry[config.model],args.output,args.device,run=args.run if args.job=='resume' else None,backup_root=args.backup_root,prune=args.prune_resume,amp_proof_path=args.amp_proof)
-                result={'run':str(run),'mode':mode}
+                run=train(config,contract,objects,args.root,registry[config.model],args.output,args.device,run=args.run if args.job=='resume' else None,backup_root=args.backup_root,prune=args.prune_resume,amp_proof_path=args.amp_proof,until_epoch=getattr(args,'until_epoch',None))
+                result={'run':str(run),'mode':mode,'status':json.loads((run/'status.json').read_text())['status']}
                 if mode=='cuda-smoke':
                     gen=storage.current(run);history=json.loads((gen/'history.json').read_text())
                     if history[-1]['training']['optimizer_steps']<1:raise ValueError('No successful CUDA update; smoke not confirmed')

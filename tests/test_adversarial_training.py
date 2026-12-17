@@ -217,3 +217,27 @@ def test_cuda_pgd_and_concat_amp_step(setup):
     c=Config(mode='cuda-smoke',group='adversarial-ft-v1',epochs=1,train_samples=8,amp=True)
     result=core.train_batch(model,torch.rand(4,3,16,16,device='cuda'),torch.tensor([0,1,0,1],device='cuda'),list('abcd'),opt,scaler,c,1)
     assert result['optimizer_steps']+result['amp_skipped_steps']==1
+
+
+def test_planned_pause_restore_resume(setup,tmp_path):
+    _,root,cfg,_,entry,loader,objects,make=setup
+    c=Config(mode='synthetic',epochs=2,train_samples=4,group='adversarial-ft-v1');contract=make(c)
+    full=training.train(c,contract,objects,root,entry,tmp_path/'full','cpu',loader=loader)
+    run=training.train(c,contract,objects,root,entry,tmp_path/'paused','cpu',loader=loader,until_epoch=1,backup_root=tmp_path/'backup')
+    assert json.loads((run/'status.json').read_text())['status']=='paused'
+    assert not (run/'completed.json').exists()
+    assert storage.verify(storage.current(run))['epoch']==1
+    with pytest.raises(ValueError,match='No new-epoch'):
+        training.load_finetuned(run,allow_nonresearch=True,builder=lambda *a,**k:(Toy(),cfg))
+    sha=storage.manifest_publication(tmp_path/'backup');storage.verify_publication(tmp_path/'backup',sha)
+    saved=tmp_path/'backup/runs'/run.name
+    dest=storage.restore(saved,tmp_path/'restored')
+    training.train(c,contract,objects,root,entry,tmp_path/'restored','cpu',run=dest,loader=loader,until_epoch=2,backup_root=tmp_path/'backup2')
+    assert json.loads((dest/'status.json').read_text())['status']=='completed'
+    a=torch.load(storage.current(full)/'last.pt',weights_only=False)
+    b=torch.load(storage.current(dest)/'last.pt',weights_only=False)
+    assert all(torch.equal(v,b['model'][k]) for k,v in a['model'].items())
+    assert a['best']==b['best'] and a['scaler']==b['scaler'] and a['contract']==b['contract']
+    assert torch.equal(a['rng']['torch'],b['rng']['torch'])
+    with pytest.raises(ValueError,match='backup_root'):
+        training.train(c,contract,objects,root,entry,tmp_path/'invalid','cpu',loader=loader,until_epoch=1)
