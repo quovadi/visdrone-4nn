@@ -1,0 +1,8 @@
+{
+  "base_commit": "15859cc016f8d8092429191b881e982e8e5e4b12",
+  "output": "/kaggle/working/stage8-computational-efficiency",
+  "training_dataset": "apricot88/visdrone-stage7-training-completed-v1",
+  "protocol": {"samples": 1024, "warmup": 100, "repetitions": 3, "seed": 42},
+  "target_gpu_hours": 6,
+  "maximum_gpu_hours": 10
+}
