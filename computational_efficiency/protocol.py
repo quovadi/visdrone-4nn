@@ -33,5 +33,5 @@ def schedule():
     return rows
 
 def pilot_schedule():
-    return [r for r in schedule() if r['model'] in ('convnext_nano','vit_base') and r['repetition']==0
-            and r['position']=='main' and r['group']=='baseline-v1' and r['defense'] in (None,6,14)]
+    return [r for r in schedule() if r['repetition']==0 and r['position']=='main'
+            and r['defense'] in (None,0,4,6,10,14)]

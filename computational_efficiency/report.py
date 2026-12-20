@@ -7,6 +7,28 @@ from training.checkpoint import write_json
 from computational_efficiency import storage
 
 
+def method_series(model, rows, metric):
+    from computational_efficiency.protocol import methods
+    from defenses.preprocessing import GRID
+
+    labels, values = [], []
+    for method in methods(model):
+        if method['diagnostic']:
+            continue
+        index = method['defense']
+        if index is None:
+            label = method['group']
+        else:
+            d = GRID[index]
+            label = {'gaussian': f'Gaussian k={d.kernel_size} σ={d.sigma}',
+                     'median': f'Median k={d.kernel_size}', 'jpeg': f'JPEG Q{d.quality}',
+                     'bitdepth': f'Bit depth {d.bits}'}[d.name]
+        labels.append(label)
+        values.append([r[metric] for r in sorted(rows,key=lambda r:r['repetition'])
+                       if r['group']==method['group'] and r['defense']==index])
+    return labels, values
+
+
 def relative(method,baseline):
     m=method['summary']['combined']['mean_ms'];b=baseline['summary']['combined']['mean_ms']
     return {'latency_overhead':m/b-1,'throughput_change':method['throughput']/baseline['throughput']-1,
@@ -62,11 +84,10 @@ def build(run,output):
             for ax,a in zip(axes.flat,protocol['descriptor']['catalogue']):
                 for precision,shift in [('fp32',-.12),('fp16',.12)]:
                     series=[r for r in flat if r['model']==a and r['batch_size']==batch and r['precision']==precision and not r['diagnostic']]
-                    groups={}
-                    for r in series:groups.setdefault((r['group'],r['defense']),[]).append(r[metric])
-                    labels=[g if d is None else f'GRID {d}' for g,d in groups]
-                    values=list(groups.values())
-                    ax.errorbar(np.arange(len(groups))+shift,[np.mean(v) for v in values],yerr=[np.std(v,ddof=1) for v in values],fmt='o',label=precision,capsize=2)
+                    labels, values = method_series(a, series, metric)
+                    means = [np.mean(v) if v else np.nan for v in values]
+                    spread = [np.std(v,ddof=1) if len(v)>1 else np.nan for v in values]
+                    ax.errorbar(np.arange(len(labels))+shift,means,yerr=spread,fmt='o',label=precision,capsize=2)
                     ax.set_xticks(np.arange(len(labels)),labels,rotation=90)
                 ax.set_title(a);ax.set_ylabel(metric+' (repetition mean ± SD, n=3)');ax.legend()
             fig.suptitle(f'batch {batch}; FPS_relative is normalized model-only, not UAV stream FPS')

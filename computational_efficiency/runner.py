@@ -54,14 +54,68 @@ class ParityError(ValueError):
     def __init__(self,mismatches):
         self.mismatches=mismatches;super().__init__('Historical FP32 prediction mismatch')
 
-def estimate(blocks):
-    # Conservative maximum measured representative block, including warmup and
-    # all four passes. No optimistic extrapolation from average nano latency.
-    maximum=max(b['elapsed_seconds']+b.get('cache_seconds',0) for b in blocks)
-    seconds=maximum*len(schedule())*1.5
-    return {'measured_max_block_seconds':maximum,'projected_seconds_with_margin':seconds,
-            'margin':1.5,'blocks':len(schedule()),'target_hours':6,'maximum_hours':10,
-            'within_budget':seconds<=36000,'pilot_seconds':sum(b['elapsed_seconds'] for b in blocks)}
+def estimate(blocks, verification_seconds):
+    from collections import Counter
+    from math import fsum, isfinite
+    from defenses.preprocessing import GRID
+
+    def stratum(row):
+        defense = row['defense']
+        family = 'none' if defense is None else GRID[defense].name
+        return row['model'], row['group'], row['batch_size'], row['precision'], family
+
+    cells = schedule()
+    # Include the 16 fresh session controls for one uninterrupted research session.
+    controls = [r for r in cells if r['position']=='before' and r['repetition']==0]
+    projected = controls + cells
+    counts = Counter(map(stratum, projected))
+    rates = {}
+    switches = {}
+    setup = []
+    for row in blocks:
+        timing = row['pilot_timing']
+        if any(not isfinite(v) or v<0 for v in timing.values()):
+            raise ValueError('Invalid pilot duration')
+        setup.append(timing['setup'])
+        if timing['switch']:
+            model = row['model']
+            switches[model] = max(switches.get(model,0), timing['switch'])
+        if row['position']=='main':
+            key = stratum(row)
+            if key in rates: raise ValueError('Duplicate pilot stratum')
+            rates[key] = timing['steady']
+    if set(rates)!=set(counts): raise ValueError('Incomplete pilot strata')
+    steady = fsum(count*rates[k] for k,count in counts.items())
+    switch_cost = 0.
+    for model in sorted({r['model'] for r in cells}):
+        last = None
+        for row in projected:
+            if row['model']==model and row['group']!=last:
+                switch_cost += switches[model]
+                last = row['group']
+    overhead = fsum(setup) + verification_seconds
+    seconds = (steady + switch_cost + overhead)*1.5
+    return {'projected_seconds_with_margin':seconds,'weighted_block_seconds':steady,
+            'switch_seconds':switch_cost,'setup_and_verification_seconds':overhead,
+            'blocks':len(projected),'margin':1.5,'target_hours':6,'maximum_hours':10,
+            'within_budget':seconds<=36000}
+
+
+def pilot_estimate(run, blocks):
+    timings = []
+    verification = 0.
+    for session in sorted((Path(run)/'sessions').iterdir()):
+        storage.verify(session)
+        metadata = session/'session.json'
+        if metadata.exists():
+            verification += json.loads(metadata.read_text())['input_verification_seconds']
+        result = session/'result.json'
+        if result.exists():
+            verification += json.loads(result.read_text())['final_verification_seconds']
+    for row in blocks:
+        receipt = Path(run)/'sessions'/row['session']/(row['key']+'.timing.json')
+        timings.append({**row,'pilot_timing':json.loads(receipt.read_text())})
+    return estimate(timings,verification)
 
 def execute(protocol,registry,root,output,mode,*,run=None,pilot=None,approve=False,path_map=None):
     validation_started=time.perf_counter()
@@ -77,7 +131,7 @@ def execute(protocol,registry,root,output,mode,*,run=None,pilot=None,approve=Fal
         pp=storage.verify_run(pilot)
         status=json.loads((Path(pilot)/'completed.json').read_text())
         blocks=[json.loads((p/'block.json').read_text()) for p in (Path(pilot)/'blocks').iterdir()]
-        calculated=estimate([b for b in blocks if b['position']=='main'])
+        calculated=pilot_estimate(pilot,blocks)
         if pp!=protocol or status['mode']!='pilot' or status['estimate']!=calculated or not calculated['within_budget']:raise ValueError('Pilot protocol/budget incompatible')
     with exclusive_lock(Path(output)/'.stage8.lock'):
         return _execute(protocol,registry,root,output,mode,run=run,path_map=mapping,_validation_seconds=time.perf_counter()-validation_started)
@@ -116,15 +170,23 @@ def _execute(protocol,registry,root,output,mode,*,run=None,path_map=None,_device
                     storage.verify(dest);old=json.loads((dest/'block.json').read_text());validate_block(old,n);allblocks.append(old);continue
                 preparation=time.perf_counter()
                 g=c['group'];catalogue=d['catalogue'][a][g]
+                setup_seconds=0.
+                switch_seconds=0.
                 if loaded!=g:
                     if model is not None:model.to('cpu')
                     gc.collect();torch.cuda.empty_cache()
-                    if g not in cpu_models:cpu_models[g]=inputs.load(registry,a,g,'cpu')
+                    if g not in cpu_models:
+                        load_start=time.perf_counter()
+                        cpu_models[g]=inputs.load(registry,a,g,'cpu')
+                        setup_seconds=time.perf_counter()-load_start
                     model,cfg,info=cpu_models[g];model.to(_device);loaded=g
                     if info['checkpoint_sha256']!=catalogue['identity']['checkpoint_sha256'] or canonical_hash(cfg)!=canonical_hash(catalogue['preprocessing']):raise ValueError('Loaded model differs from protocol')
+                    switch_seconds=time.perf_counter()-preparation-setup_seconds
                 if cache is None:
+                    cache_start=time.perf_counter()
                     cache=inputs.cache_rgb(objects,root,cfg)
                     if cache.shape!=(n,3,224,224):raise ValueError('Geometry must be RGB 224x224')
+                    setup_seconds+=time.perf_counter()-cache_start
                 cache_seconds=time.perf_counter()-preparation
                 print(f'STAGE8 {mode} {a}/{g} defense={c["defense"]} {c["precision"]} batch={c["batch_size"]} rep={c["repetition"]}',flush=True)
                 value=run_block(model,cache,c,_device,warmup=2 if mode=='smoke' else 100)
@@ -143,12 +205,17 @@ def _execute(protocol,registry,root,output,mode,*,run=None,path_map=None,_device
                     'parameters':catalogue['parameters'],'checkpoint_bytes':catalogue['checkpoint_bytes'],
                     'checkpoint_sha256':info['checkpoint_sha256'],'cache_seconds':cache_seconds,'samples':n,'mode':mode}
                 validate_block(row,n);storage.publish_block(run,c['key'],row);allblocks.append(row)
+                if mode=='pilot':
+                    wall=time.perf_counter()-preparation
+                    write_json(session/(c['key']+'.timing.json'),{'steady':max(0.,wall-setup_seconds-switch_seconds),
+                               'setup':setup_seconds,'switch':switch_seconds})
             del model,cache,cpu_models;gc.collect();torch.cuda.empty_cache()
+        verification_start=time.perf_counter()
         for p,sha in d['inputs'].items():
             if file_digest(resolve(p,path_map or {}))!=sha:raise ValueError('Input changed before finalization')
-        write_json(session/'result.json',{'status':'completed','elapsed_seconds':time.perf_counter()-start});storage.seal(session)
+        write_json(session/'result.json',{'final_verification_seconds':time.perf_counter()-verification_start,'status':'completed','elapsed_seconds':time.perf_counter()-start});storage.seal(session)
         completed={'mode':mode,'status':'completed','elapsed_seconds':time.perf_counter()-start+_validation_seconds,'input_verification_seconds':_validation_seconds,'peak_gpu_allocated_bytes':max(b['memory_peak']['allocated'] for b in allblocks),'peak_gpu_reserved_bytes':max(b['memory_peak']['reserved'] for b in allblocks),'model_loading_cache_seconds':sum(b['cache_seconds'] for b in allblocks),'required_keys':[c['key'] for c in cells]}
-        if mode=='pilot':completed['estimate']=estimate([b for b in allblocks if b['position']=='main'])
+        if mode=='pilot':completed['estimate']=pilot_estimate(run,[json.loads((p/'block.json').read_text()) for p in (run/'blocks').iterdir()])
         write_json(run/'completed.json',completed);storage.verify_run(run)
         return run
     except BaseException as e:

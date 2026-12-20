@@ -86,8 +86,8 @@ FP32 states outside timing, avoiding repeated multi-GB checkpoint validation.
 Model loading and transfers still add measured preparation wall time.
 
 Smoke covers all 288 combinations, first eight objects, two warmup batches,
-explicit diagnostic mode. Pilot: Nano + ViT-Base, baseline/no-defense, Median5,
-JPEG50, both batch sizes/precisions:24 blocks with the FULL cohort and100 warmups.
+explicit diagnostic mode. Pilot: all four architectures and groups, all unfiltered classifiers plus baseline GRID 0/4/6/10/14,
+both batch sizes and precisions: 128 blocks with the FULL cohort and100 warmups.
 Full research:100 warmup batches,1024 objects,3 repetitions per combination.
 Never auto-reduce samples/repetitions/batch/precision/filter on quota/OOM.
 
@@ -124,7 +124,7 @@ or speed is claimed from CPU tests. JSON raw batch measurements may occupy tens
 of MiB; snapshots do not copy source checkpoints or images.
 
 Pilot prints actual elapsed blocks, measured memory, conservative full estimate:
-max representative block elapsed+loading time ×960 ×1.5. Target6h, maximum10h.
+Counts from the research schedule weight each architecture, group, batch size, precision and filter family. The representative kernels are Gaussian5 and Median5, with bit depth 4 and JPEG50. Each pilot timer includes the FP32 reference, fingerprint and sealed block publication. For one session, the projection includes 960 scheduled blocks and 16 session controls. Estimated group transfers use the observed maximum switch cost per architecture and actual switch count. Loading, RGB cache creation and input verification are added separately before applying the 1.5 reserve. A new measured pilot is required for admission. Target6h, maximum10h.
 An estimate exceeding10h fails research admission; do not silently shrink grid.
 This is a coarse upper projection, not a guarantee of Kaggle quota sufficiency.
 New-session controls and GPU temperature/clock/UUID/utilization telemetry are

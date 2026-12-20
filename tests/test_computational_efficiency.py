@@ -23,7 +23,7 @@ def test_grid_order():
     assert protocol.schedule()==protocol.schedule()
     main=[r for r in protocol.schedule() if r['position']=='main']
     assert len(main)==864 and sum(not c['diagnostic'] for c in main)==816
-    assert len(protocol.pilot_schedule())==24
+    assert len(protocol.pilot_schedule())==128
     for a in protocol.MODELS:
         for rep in range(3):
             seq=[r for r in main if r['model']==a and r['repetition']==rep]
@@ -107,7 +107,24 @@ def test_atomic_failure_and_incomplete(tmp_path,monkeypatch):
 
 
 def test_pilot_budget():
-    e=estimate([{'elapsed_seconds':100,'cache_seconds':2}]);assert e['projected_seconds_with_margin']>36000 and not e['within_budget']
+    pilot=[{**c,'pilot_timing':{'steady':40 if c['defense']==6 else 2,'setup':1,'switch':.1}} for c in protocol.pilot_schedule()]
+    e=estimate(pilot,20)
+    expensive=sum(r['defense'] in (5,6) for r in protocol.schedule())
+    assert e['blocks']==976 and e['weighted_block_seconds']==expensive*40+(976-expensive)*2
+    assert e['setup_and_verification_seconds']==148 and e['within_budget']
+    for row in pilot:row['pilot_timing']['steady']=40
+    assert not estimate(pilot,20)['within_budget']
+    with pytest.raises(ValueError,match='Incomplete'):estimate(pilot[:-1],20)
+
+
+def test_different_precision_order():
+    from computational_efficiency.report import method_series
+    rows=[{**m,'value':i,'repetition':0} for i,m in enumerate(protocol.methods('tinyvit'))]
+    fp32=method_series('tinyvit',[dict(r,precision='fp32') for r in rows],'value')
+    fp16=method_series('tinyvit',[dict(r,precision='fp16') for r in reversed(rows)],'value')
+    assert fp32==fp16 and fp32[0][:3]==list(protocol.GROUPS)
+    assert fp32[0][-1]=='JPEG Q50' and fp32[1][-1]==[len(rows)-1]
+
 
 @pytest.mark.skipif(not torch.cuda.is_available(),reason='Requires actual CUDA')
 def test_cuda_fp16_fp32_filters():
