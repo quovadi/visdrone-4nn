@@ -31,7 +31,7 @@ def measured(call,device):
 def validate_logits(logits,n):
     if logits.shape!=(n,10) or not torch.isfinite(logits).all():raise ValueError('Invalid logits')
 
-def run_block(model,cache,cell,device,*,warmup=100):
+def run_block(model,cache,cell,device,*,warmup=50):
     """Four independent passes, same object order; no sum substituted for combined."""
     if model.training:raise ValueError('Expected model.eval()')
     if any(p.dtype!=torch.float32 for p in model.parameters() if p.is_floating_point()):raise ValueError('Model weights must remain FP32')
@@ -73,7 +73,7 @@ def run_block(model,cache,cell,device,*,warmup=100):
             out,ms=measured(lambda:classify(transformed),device);timings['classifier'].append(ms)
             validate_logits(out,len(x));del out,transformed,x
         # All raw batches resident for continuous pass; no disk/H2D or intermediate sync.
-        # 1024 FP32 224x224 crops require ~588 MiB on GPU.
+        # 256 FP32 224x224 crops require ~147 MiB on GPU.
         gpu=cache.to(device);sync(device);start=time.perf_counter()
         for i in range(0,len(gpu),b):out=combined(gpu[i:i+b])
         sync(device);seconds=time.perf_counter()-start;del gpu,out

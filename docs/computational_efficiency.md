@@ -87,8 +87,8 @@ Model loading and transfers still add measured preparation wall time.
 
 Smoke covers all 288 combinations, first eight objects, two warmup batches,
 explicit diagnostic mode. Pilot: all four architectures and groups, all unfiltered classifiers plus baseline GRID 0/4/6/10/14,
-both batch sizes and precisions: 128 blocks with the FULL cohort and100 warmups.
-Full research:100 warmup batches,1024 objects,3 repetitions per combination.
+both batch sizes and precisions: 128 blocks with the 256-object timing cohort and 50 warmup batches.
+Each research combination uses 50 warmup batches and three measured repetitions over the same 256 objects (256 batches at batch size 1, 64 at batch size 4).
 Never auto-reduce samples/repetitions/batch/precision/filter on quota/OOM.
 
 ## Measurement boundaries
@@ -116,8 +116,8 @@ They still consume session wall time and are reported separately.
 Memory: primary allocated/reserved peak reset AFTER warmup, measured during combined
 pass; absolute peak and increase over loaded-model allocator state are separate.
 Allocator reserved memory includes warmup reservation. GPU-resident cohort for
-continuous pass additionally consumes about588 MiB; that allocation is outside
-primary combined peak. CPU cache+comparison copy is about1.18 GiB, plus PIL/model
+continuous pass additionally consumes about 147 MiB; that allocation is outside
+primary combined peak. CPU cache+comparison copy is about 294 MiB, plus PIL/model
 loading/buffers and up to three host classifiers for the current architecture. Large baseline weights are roughly350 MiB. Need several GiB free
 host RAM and enough VRAM for Median5 temporary sort buffers. No measured T4 memory
 or speed is claimed from CPU tests. JSON raw batch measurements may occupy tens
@@ -166,3 +166,25 @@ Native patch results remain fixed-patch conditions with patch/area/source identi
 Unknown Stage6 schemas are unsupported in this base and remain missing; no
 inferred metrics or attacks are run. The report never claims causal architecture
 effects, robustness to untested threats, or timing equivalence from nonsignificance.
+
+## Timing protocol v2
+
+The original T4 feasibility pilot measured 8440.1157 s wall time and projected
+85659.1065 s (23.79 h) with reserve. Peak allocated and reserved memory were
+631873536 and 1373634560 bytes. Retain its v1 protocol, run and manifests as
+feasibility evidence. Start a fresh preflight and pilot with the reviewed v2
+implementation. Admission and resume compare complete protocol identities.
+
+Preflight retains the verified 1024-object evaluation in its frozen order.
+It selects 256 distinct parent positions with Python random.Random(42).sample
+and sorts the positions before use. In protocol.json, descriptor.timing_cohort
+records those positions, ordered sample IDs, the canonical SHA-256 of the full
+selected object records, class counts (including absent classes), the number of
+source images and the parent cohort digest. Verification recomputes the selection.
+Smoke uses the first eight selected objects. Every pilot and research block uses
+all 256. FP32 batch4 parity looks up each expected prediction by sample ID.
+
+Summary timing_clean_accuracy describes only the timing observations. For Pareto,
+clean accuracy and robustness come from verified historical 1024-object metrics
+and latency comes from v2 measurements. The measured v2 pilot determines admission
+using the existing weighted schedule, 1.5 reserve and 6/10-hour budgets.

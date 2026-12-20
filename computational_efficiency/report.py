@@ -48,13 +48,22 @@ def build(run,output):
     baseline={(r['model'],r['precision'],r['batch_size'],r['repetition']):r for r in main if r['group']=='baseline-v1' and r['defense'] is None}
     for r in main:
         f={k:r[k] for k in ('model','group','defense','precision','batch_size','repetition','diagnostic','checkpoint_sha256','parameters','checkpoint_bytes','clean_accuracy','fp32_agreement','historical_parity','throughput')}
+        f['timing_clean_accuracy']=f.pop('clean_accuracy')
         f.update(r['summary']['combined']);f.update(relative(r,baseline[(r['model'],r['precision'],r['batch_size'],r['repetition'])]))
         for k in ('allocated','reserved'):f['peak_'+k]=r['memory_peak'][k];f['increment_'+k]=r['memory_increment'][k]
         for k in ('defense','classifier','combined'):f[k+'_mean_ms']=r['summary'][k]['mean_ms']
         flat.append(f)
         for phase,values in r['raw_ms'].items():
             raw.extend({**{k:f[k] for k in ('model','group','defense','precision','batch_size','repetition')},'phase':phase,'batch_index':i,'ms':v} for i,v in enumerate(values))
-    p=storage.new(output,'reports');write_json(p/'config.json',{'source':str(run),'protocol_sha256':protocol['sha256']})
+    p=storage.new(output,'reports')
+    descriptor=protocol['descriptor']
+    write_json(p/'config.json', {
+        'source':str(run), 'protocol_sha256':protocol['sha256'],
+        'timing_samples':descriptor['samples'],
+        'timing_cohort_sha256':descriptor.get('timing_cohort',{}).get('sha256',descriptor.get('cohort_sha256')),
+        'quality_cohort_sha256':descriptor.get('cohort_sha256'),
+        'quality_samples':len(descriptor.get('objects',[])),
+    })
     write_csv(p/'summary.csv',flat,list(flat[0]));write_csv(p/'batches.csv',raw,list(raw[0]));write_json(p/'summary.json',flat)
     write_json(p/'controls.json',[r for r in rows if r['position']!='main'])
     # Native verified Stage7 metrics are embedded in protocol by the read-only
@@ -64,7 +73,7 @@ def build(run,output):
         if f['precision']!='fp32' or f['defense'] is not None:continue
         history=protocol['descriptor']['catalogue'][f['model']][f['group']].get('historical_metrics',{})
         for threat,m in history.items():
-            points.append({**f,'threat':threat,'robustness':m['adversarial']['accuracy'],'latency_ms':f['mean_ms'],'robustness_source':'Stage7 verified FP32 checkpoint-specific metrics'})
+            points.append({**f,'threat':threat,'clean_accuracy':m['clean']['accuracy'],'robustness':m['adversarial']['accuracy'],'latency_ms':f['mean_ms'],'robustness_source':'Stage7 verified FP32 checkpoint-specific metrics'})
     for f in flat:
         if f['precision']!='fp32' or f['group']!='baseline-v1':continue
         index=0 if f['defense'] is None else f['defense']

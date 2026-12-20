@@ -58,6 +58,9 @@ def verify_run(run):
     from attacks.data import canonical_hash
     from computational_efficiency.measurement import validate_block
     if canonical_hash(protocol['descriptor'])!=protocol['sha256']:raise ValueError('Protocol hash differs')
+    if protocol['descriptor'].get('spec',{}).get('version')==2:
+        from computational_efficiency.protocol import verify_timing
+        verify_timing(protocol['descriptor'])
     for session in (run/'sessions').glob('*'):
         if (session/'manifest.json').exists():verify(session)
         elif (run/'completed.json').exists():raise ValueError('Unsealed session in completed run')

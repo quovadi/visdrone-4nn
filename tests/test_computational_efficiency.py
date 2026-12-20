@@ -28,7 +28,7 @@ def test_grid_order():
         for rep in range(3):
             seq=[r for r in main if r['model']==a and r['repetition']==rep]
             assert len(seq)==72
-    assert protocol.SPEC['samples']==1024 and protocol.SPEC['warmup']==100
+    assert protocol.SPEC['samples']==256 and protocol.SPEC['warmup']==50
 
 @pytest.mark.parametrize('defense',[None,0,1,6,14])
 def test_cpu_measurement_state(defense):
@@ -61,7 +61,7 @@ def test_stats_and_relative():
 
 def test_parity_and_fp16():
     objects=[{'sample_id':'a','label':0},{'sample_id':'b','label':1}]
-    catalogue={'historical_predictions':[0,1],'defense_parity':{}}
+    catalogue={'historical_predictions':{'outside':9,'b':1,'a':0},'defense_parity':{}}
     c={'precision':'fp32','group':'baseline-v1','defense':None,'batch_size':4}
     value={'predictions':[0,2]}
     with pytest.raises(ParityError) as error:check_parity(c,value,[0,1],catalogue,objects)
@@ -185,7 +185,7 @@ def test_interruption_resume_skips_committed_blocks(tmp_path,monkeypatch):
     monkeypatch.setattr(inputs,'load',lambda *a,**k:(model,cfg,info))
     monkeypatch.setattr(inputs,'cache_rgb',lambda *a:torch.ones(8,3,224,224)*.5)
     monkeypatch.setattr(runner,'check_parity',lambda *a:None)
-    d={'samples':8,'objects':[{'sample_id':str(i),'label':0} for i in range(8)],'inputs':{},'catalogue':{'convnext_nano':{'baseline-v1':{'identity':info,'preprocessing':cfg,'parameters':1,'checkpoint_bytes':1}}}}
+    d={'samples':8,'timing_cohort':{'positions':list(range(8))},'objects':[{'sample_id':str(i),'label':0} for i in range(8)],'inputs':{},'catalogue':{'convnext_nano':{'baseline-v1':{'identity':info,'preprocessing':cfg,'parameters':1,'checkpoint_bytes':1}}}}
     p={'descriptor':d,'sha256':canonical_hash(d)};seen=[];fail=[True]
     def measure(m,x,c,device,**kwargs):
         seen.append(c['defense'])
@@ -211,7 +211,7 @@ def test_readonly_report_figures(tmp_path,monkeypatch):
     run,row=fixture_run(tmp_path)
     import shutil
     shutil.rmtree(run/'blocks')
-    catalog={'identity':{'checkpoint_sha256':'test'},'parameters':1,'checkpoint_bytes':1,'historical_metrics':{'synthetic_known_threat':{'adversarial':{'accuracy':.25}}},'patch_metrics':{}}
+    catalog={'identity':{'checkpoint_sha256':'test'},'parameters':1,'checkpoint_bytes':1,'historical_metrics':{'synthetic_known_threat':{'clean':{'accuracy':.875},'adversarial':{'accuracy':.25}}},'patch_metrics':{}}
     d={'samples':8,'catalogue':{'convnext_nano':{g:catalog for g in protocol.GROUPS}}}
     p={'descriptor':d,'sha256':canonical_hash(d)};(run/'protocol.json').write_text(json.dumps(p))
     cells=[]
@@ -223,4 +223,31 @@ def test_readonly_report_figures(tmp_path,monkeypatch):
     (run/'completed.json').write_text(json.dumps({'mode':'benchmark','required_keys':[c['key'] for c in cells]}))
     result=build(run,tmp_path/'out');storage.verify(result)
     assert (result/'summary.csv').exists() and len(list(result.glob('*.png')))==18 and len(list(result.glob('*.pdf')))==18
-    assert len(json.loads((result/'pareto_points.json').read_text()))==9
+    points=json.loads((result/'pareto_points.json').read_text())
+    assert len(points)==9 and all(p['clean_accuracy']==.875 and p['timing_clean_accuracy']==.5 for p in points)
+
+def test_timing_cohort_is_ordered_reproducible_and_bound():
+    import random
+    objects=[{'sample_id':str(i),'label':i%10,'image':str(i%349)} for i in range(1024)]
+    original=copy.deepcopy(objects)
+    cohort=protocol.timing_cohort(objects)
+    assert original==objects and cohort==protocol.timing_cohort(objects)
+    expected=sorted(random.Random(42).sample(range(1024),256))
+    assert cohort['positions']==expected and len(set(cohort['sample_ids']))==256
+    assert cohort['sha256']==canonical_hash([objects[i] for i in expected])
+    assert cohort['source_images']==len({objects[i]['image'] for i in expected})
+    assert sum(cohort['class_counts'].values())==256
+    with pytest.raises(ValueError):protocol.verify_timing({'spec':{'version':1}})
+
+
+def test_verify_rejects_replaced_timing_selection(monkeypatch):
+    from adversarial_training import cohorts
+    objects=[{'sample_id':str(i),'label':i%10,'image':str(i%349)} for i in range(1024)]
+    digest=canonical_hash(objects)
+    monkeypatch.setattr(cohorts,'EVAL_SHA',digest)
+    descriptor={'spec':protocol.SPEC,'samples':256,'objects':objects,
+                'cohort_sha256':digest,'timing_cohort':protocol.timing_cohort(objects)}
+    protocol.verify_timing(descriptor)
+    descriptor['timing_cohort']['sample_ids'].reverse()
+    with pytest.raises(ValueError,match='timing cohort'):
+        protocol.verify_timing(descriptor)

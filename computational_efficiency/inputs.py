@@ -17,7 +17,7 @@ from training.consistency import file_digest
 from training.storage import check_separate
 from defenses.transfer_parity import runtime_record
 from defenses.preprocessing import GRID
-from computational_efficiency.protocol import MODELS,GROUPS,SPEC
+from computational_efficiency.protocol import MODELS,GROUPS,SPEC,timing_cohort
 
 
 def relocated_cohorts(path,index_paths):
@@ -91,7 +91,7 @@ def prepare(registry,cohort_path,root,output,index_paths=None):
             parity_path=registry[a]['stage7_evaluations'][g];track_tree(parity_path)
             predictions=historical_stage7(parity_path,objects,{**info,'group':g})
             catalogue[a][g]={'identity':info,'preprocessing':cfg,'parameters':sum(p.numel() for p in model.parameters()),
-                'checkpoint_bytes':checkpoint.stat().st_size,'historical_predictions':predictions,'historical_metrics':{k:v['metrics'] for k,v in json.loads((Path(parity_path)/'result.json').read_text())['conditions'].items()},'defense_parity':{},'patch_metrics':{}}
+                'checkpoint_bytes':checkpoint.stat().st_size,'historical_predictions':{o['sample_id']:v for o,v in zip(objects,predictions,strict=True)},'historical_metrics':{k:v['metrics'] for k,v in json.loads((Path(parity_path)/'result.json').read_text())['conditions'].items()},'defense_parity':{},'patch_metrics':{}}
             del model;gc.collect()
         # Optional native Stage5 Patch Defense v2 clean predictions. No path discovery.
         for index,path in registry[a].get('defense_evaluations',{}).items():
@@ -102,7 +102,7 @@ def prepare(registry,cohort_path,root,output,index_paths=None):
             if cfg.get('checkpoint_sha256')!=catalogue[a]['baseline-v1']['identity']['checkpoint_sha256']:raise ValueError('Historical defense checkpoint missing/mismatched')
             if len(rows)!=len(objects) or any(any(r[k]!=o[k] for k in ('sample_id','image','box','line','index_row')) or r['true_class']!=o['label'] for r,o in zip(rows,objects)):raise ValueError('Historical defense cohort differs')
             if not timing.get('deterministic_algorithms') or timing.get('cudnn_benchmark') or timing.get('cuda_matmul_allow_tf32') or timing.get('cudnn_allow_tf32'):raise ValueError('Historical defense numerical policy mismatch')
-            track_tree(path);catalogue[a]['baseline-v1']['defense_parity'][str(i)]=[r['defended_clean'] for r in rows]
+            track_tree(path);catalogue[a]['baseline-v1']['defense_parity'][str(i)]={r['sample_id']:r['defended_clean'] for r in rows}
             catalogue[a]['baseline-v1']['patch_metrics'][str(i)]={'metrics':patch_metrics,'config':cfg,'manifest_sha256':file_digest(Path(path)/'run_manifest.json')}
     if len(plans)!=1 or None in plans:raise ValueError('Incompatible Stage7 research plans')
     for image in sorted({o['image'] for o in objects}):
@@ -113,7 +113,7 @@ def prepare(registry,cohort_path,root,output,index_paths=None):
     import importlib.metadata
     if importlib.metadata.version('timm')!='1.0.22':raise ValueError('Requires timm1.0.22')
     from attacks.evaluation import code_provenance
-    descriptor={'provenance':code_provenance(),'spec':SPEC,'samples':len(objects),'cohort_sha256':canonical_hash(objects),'objects':objects,
+    descriptor={'provenance':code_provenance(),'spec':SPEC,'samples':SPEC['samples'],'timing_cohort':timing_cohort(objects),'cohort_sha256':canonical_hash(objects),'objects':objects,
         'cohort_manifest_sha256':file_digest(Path(cohort_path)/'manifest.json'),'catalogue':catalogue,
         'grid':[d.record() for d in GRID],'sources':sources,'runtime':runtime_record('cuda'),
         'inputs':files,'protected_roots':sorted(protected),'preparation_seconds':time.perf_counter()-started}

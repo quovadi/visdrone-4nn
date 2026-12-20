@@ -12,7 +12,7 @@ from training.run import seed_everything
 from attacks.matrix_storage import exclusive_lock
 from defenses.transfer_parity import runtime_record
 from computational_efficiency import storage,inputs
-from computational_efficiency.protocol import schedule,pilot_schedule,combinations,SPEC
+from computational_efficiency.protocol import schedule,pilot_schedule,combinations,SPEC,verify_timing
 from computational_efficiency.measurement import run_block,validate_block
 
 
@@ -29,9 +29,9 @@ def resolve(path,mapping):
 
 def verify_runtime(protocol):
     d=protocol['descriptor']
-    from adversarial_training.cohorts import EVAL_SHA
+    verify_timing(d)
     from defenses.preprocessing import GRID
-    if d['spec']!=SPEC or d['samples']!=1024 or canonical_hash(d['objects'])!=EVAL_SHA or d['grid']!=[g.record() for g in GRID]:raise ValueError('Research protocol/cohort/grid differs')
+    if d['grid']!=[g.record() for g in GRID]:raise ValueError('Research protocol/cohort/grid differs')
     if runtime_record('cuda')!=d['runtime']:raise ValueError('GPU/runtime identity mismatch')
     root=Path(__file__).parents[1]
     if any(file_digest(root/p)!=sha for p,sha in d['sources'].items()):raise ValueError('Implementation changed')
@@ -43,6 +43,7 @@ def check_parity(cell,result,reference,catalogue,objects):
         if cell['group']!='baseline-v1' or cell['defense'] in (None,0):expected=catalogue['historical_predictions']
         else:expected=catalogue['defense_parity'].get(str(cell['defense']))
         if expected is not None:
+            expected=[expected[o['sample_id']] for o in objects]
             mismatch=[{'sample_id':o['sample_id'],'expected':e,'actual':p} for o,e,p in zip(objects,expected,pred) if e!=p]
         result['historical_parity']='unavailable' if expected is None else ('failed' if mismatch else 'passed')
     else:result['historical_parity']='not_applicable_fp16' if cell['precision']=='fp16' else 'not_applicable_batch1'
@@ -153,7 +154,10 @@ def _execute(protocol,registry,root,output,mode,*,run=None,path_map=None,_device
         if not (abandoned/'manifest.json').exists():
             write_json(abandoned/'interrupted_recovery.json',{'status':'interrupted','recovered_at':time.time()});storage.seal(abandoned)
     session=storage.new(run,'sessions');write_json(session/'session.json',{'runtime':runtime_record('cuda'),'started':time.time(),'id':session.name,'mode':mode,'input_verification_seconds':_validation_seconds})
-    n=8 if mode=='smoke' else 1024;objects=d['objects'][:n];allblocks=[]
+    positions=d['timing_cohort']['positions']
+    if mode=='smoke':positions=positions[:8]
+    objects=[d['objects'][i] for i in positions]
+    n=len(objects);allblocks=[]
     # Each session takes new baseline controls; never reuse old controls as evidence
     # that a new physical session has no clock/temperature drift.
     try:
@@ -189,7 +193,7 @@ def _execute(protocol,registry,root,output,mode,*,run=None,path_map=None,_device
                     setup_seconds+=time.perf_counter()-cache_start
                 cache_seconds=time.perf_counter()-preparation
                 print(f'STAGE8 {mode} {a}/{g} defense={c["defense"]} {c["precision"]} batch={c["batch_size"]} rep={c["repetition"]}',flush=True)
-                value=run_block(model,cache,c,_device,warmup=2 if mode=='smoke' else 100)
+                value=run_block(model,cache,c,_device,warmup=2 if mode=='smoke' else SPEC['warmup'])
                 from defenses.preprocessing import transform,GRID
                 reference=[]
                 with torch.inference_mode(),torch.autocast(torch.device(_device).type,enabled=False):
