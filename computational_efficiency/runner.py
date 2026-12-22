@@ -34,7 +34,10 @@ def verify_runtime(protocol):
     if d['grid']!=[g.record() for g in GRID]:raise ValueError('Research protocol/cohort/grid differs')
     if runtime_record('cuda')!=d['runtime']:raise ValueError('GPU/runtime identity mismatch')
     root=Path(__file__).parents[1]
-    if any(file_digest(root/p)!=sha for p,sha in d['sources'].items()):raise ValueError('Implementation changed')
+    from computational_efficiency.session_compat import compatible_source
+    for name, expected in d['sources'].items():
+        if not compatible_source(name, expected, file_digest(root/name)):
+            raise ValueError(f'Implementation changed: {name}')
 
 def check_parity(cell,result,reference,catalogue,objects):
     mismatch=[];pred=result['predictions']
@@ -118,9 +121,23 @@ def pilot_estimate(run, blocks):
         timings.append({**row,'pilot_timing':json.loads(receipt.read_text())})
     return estimate(timings,verification)
 
-def execute(protocol,registry,root,output,mode,*,run=None,pilot=None,approve=False,path_map=None):
+def verify_pilot(pilot, protocol):
+    pp=storage.verify_run(pilot)
+    status=json.loads((Path(pilot)/'completed.json').read_text())
+    blocks=[json.loads((p/'block.json').read_text()) for p in (Path(pilot)/'blocks').iterdir()]
+    calculated=pilot_estimate(pilot,blocks)
+    if pp!=protocol or status['mode']!='pilot' or status['estimate']!=calculated or not calculated['within_budget']:raise ValueError('Pilot protocol/budget incompatible')
+
+def execute(protocol,registry,root,output,mode,*,run=None,pilot=None,approve=False,path_map=None,max_new_blocks=None,max_session_minutes=None):
     validation_started=time.perf_counter()
     if canonical_hash(protocol['descriptor'])!=protocol['sha256']:raise ValueError('Protocol hash differs')
+    import math
+    if max_new_blocks is not None and (type(max_new_blocks)!=int or max_new_blocks<=0):
+        raise ValueError('max-new-blocks must be a positive integer')
+    if max_session_minutes is not None and (not math.isfinite(max_session_minutes) or max_session_minutes<=0):
+        raise ValueError('max-session-minutes must be positive and finite')
+    if mode!='benchmark' and (max_new_blocks is not None or max_session_minutes is not None):
+        raise ValueError('Chunk limits apply to benchmark runs')
     seed_everything(42);verify_runtime(protocol);mapping=path_map or {}
     from training.storage import check_separate
     for p in protocol['descriptor'].get('protected_roots',[]):check_separate(Path(output),resolve(p,mapping))
@@ -128,16 +145,13 @@ def execute(protocol,registry,root,output,mode,*,run=None,pilot=None,approve=Fal
     for p,sha in protocol['descriptor']['inputs'].items():
         if file_digest(resolve(p,mapping))!=sha:raise ValueError(f'Input checksum mismatch: {p}')
     if mode=='benchmark':
+        if pilot is None and run is not None and (Path(run)/'pilot').is_dir():pilot=Path(run)/'pilot'
         if not approve or pilot is None:raise ValueError('Explicit --approve-pilot and verified pilot required')
-        pp=storage.verify_run(pilot)
-        status=json.loads((Path(pilot)/'completed.json').read_text())
-        blocks=[json.loads((p/'block.json').read_text()) for p in (Path(pilot)/'blocks').iterdir()]
-        calculated=pilot_estimate(pilot,blocks)
-        if pp!=protocol or status['mode']!='pilot' or status['estimate']!=calculated or not calculated['within_budget']:raise ValueError('Pilot protocol/budget incompatible')
+        verify_pilot(pilot, protocol)
     with exclusive_lock(Path(output)/'.stage8.lock'):
-        return _execute(protocol,registry,root,output,mode,run=run,path_map=mapping,_validation_seconds=time.perf_counter()-validation_started)
+        return _execute(protocol,registry,root,output,mode,run=run,path_map=mapping,pilot=pilot,_validation_seconds=time.perf_counter()-validation_started,max_new_blocks=max_new_blocks,max_session_minutes=max_session_minutes)
 
-def _execute(protocol,registry,root,output,mode,*,run=None,path_map=None,_device='cuda',_validation_seconds=0.):
+def _execute(protocol,registry,root,output,mode,*,run=None,path_map=None,pilot=None,_device='cuda',_validation_seconds=0.,max_new_blocks=None,max_session_minutes=None):
     start=time.perf_counter();d=protocol['descriptor']
     if mode not in ('smoke','pilot','benchmark'):raise ValueError('Unknown mode')
     cells=schedule() if mode=='benchmark' else pilot_schedule() if mode=='pilot' else [
@@ -148,12 +162,23 @@ def _execute(protocol,registry,root,output,mode,*,run=None,path_map=None,_device
         run=Path(run)
         if storage.verify_run(run)!=protocol or json.loads((run/'mode.json').read_text())['mode']!=mode:raise ValueError('Resume protocol/mode differs')
         if (run/'completed.json').exists():return run
+    if mode=='benchmark' and pilot is not None and not (run/'pilot').exists():
+        import tempfile
+        import shutil
+        with tempfile.TemporaryDirectory(dir=run) as staging:
+            copy=Path(staging)/'pilot'
+            shutil.copytree(pilot,copy)
+            verify_pilot(copy,protocol)
+            copy.rename(run/'pilot')
     # Seal abandoned diagnostic prefixes left by a process/session death. Never
     # alter a previously sealed session or claim it completed.
     for abandoned in (run/'sessions').glob('*'):
         if not (abandoned/'manifest.json').exists():
             write_json(abandoned/'interrupted_recovery.json',{'status':'interrupted','recovered_at':time.time()});storage.seal(abandoned)
     session=storage.new(run,'sessions');write_json(session/'session.json',{'runtime':runtime_record('cuda'),'started':time.time(),'id':session.name,'mode':mode,'input_verification_seconds':_validation_seconds})
+    (run/'paused.json').unlink(missing_ok=True)
+    remaining={c['key'] for c in cells if not (run/'blocks'/c['key']).exists()}
+    new_blocks=0
     positions=d['timing_cohort']['positions']
     if mode=='smoke':positions=positions[:8]
     objects=[d['objects'][i] for i in positions]
@@ -163,6 +188,9 @@ def _execute(protocol,registry,root,output,mode,*,run=None,path_map=None,_device
     try:
         for a in dict.fromkeys(c['model'] for c in cells):
             selected=[c for c in cells if c['model']==a]
+            if not any(c['key'] in remaining for c in selected):
+                allblocks.extend(json.loads((run/'blocks'/c['key']/'block.json').read_text()) for c in selected)
+                continue
             for b in (1,4):
                 for precision in ('fp32','fp16'):
                     c={'model':a,'group':'baseline-v1','defense':None,'batch_size':b,'precision':precision,'diagnostic':True,'position':'session-control','repetition':0}
@@ -209,6 +237,19 @@ def _execute(protocol,registry,root,output,mode,*,run=None,path_map=None,_device
                     'parameters':catalogue['parameters'],'checkpoint_bytes':catalogue['checkpoint_bytes'],
                     'checkpoint_sha256':info['checkpoint_sha256'],'cache_seconds':cache_seconds,'samples':n,'mode':mode}
                 validate_block(row,n);storage.publish_block(run,c['key'],row);allblocks.append(row)
+                if c['key'] in remaining:
+                    remaining.remove(c['key'])
+                    new_blocks+=1
+                    elapsed=time.perf_counter()-start+_validation_seconds
+                    count_limit=max_new_blocks is not None and new_blocks>=max_new_blocks
+                    time_limit=max_session_minutes is not None and elapsed>=60*max_session_minutes
+                    if remaining and (count_limit or time_limit):
+                        status={'mode':mode,'status':'paused','session':session.name,
+                                'new_blocks':new_blocks,'remaining_blocks':len(remaining),'elapsed_seconds':elapsed}
+                        write_json(session/'result.json',status)
+                        storage.seal(session)
+                        write_json(run/'paused.json',status)
+                        return run
                 if mode=='pilot':
                     wall=time.perf_counter()-preparation
                     write_json(session/(c['key']+'.timing.json'),{'steady':max(0.,wall-setup_seconds-switch_seconds),

@@ -36,12 +36,20 @@ def publish_block(run,key,value):
     dest.parent.mkdir(parents=True,exist_ok=True);temp.rename(dest)
     return dest
 
-def backup(run,output):
+def backup(run,output,pilot=None):
     run,output=Path(run),Path(output);check_separate(run,output)
     verify_run(run)
     if output.exists():raise FileExistsError('New backup destination required')
     temp=output.with_name(output.name+'.partial-'+uuid.uuid4().hex)
-    shutil.copytree(run,temp);seal(temp);verify(temp);temp.rename(output)
+    shutil.copytree(run,temp)
+    if json.loads((run/'mode.json').read_text())['mode']=='benchmark':
+        from computational_efficiency.runner import verify_pilot
+        bundled=temp/'pilot'
+        if not bundled.exists():
+            if pilot is None:raise ValueError('Supply --pilot for a portable research snapshot')
+            shutil.copytree(pilot,bundled)
+        verify_pilot(bundled,verify_run(temp))
+    seal(temp);verify(temp);temp.rename(output)
     return file_digest(output/'manifest.json')
 
 def archive(root,dest):

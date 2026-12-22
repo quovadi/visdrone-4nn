@@ -188,3 +188,35 @@ Summary timing_clean_accuracy describes only the timing observations. For Pareto
 clean accuracy and robustness come from verified historical 1024-object metrics
 and latency comes from v2 measurements. The measured v2 pilot determines admission
 using the existing weighted schedule, 1.5 reserve and 6/10-hour budgets.
+
+### Portable v2 benchmark sessions
+
+Use the original admitted pilot's protocol.json for both benchmark and resume.
+The notebook 10b_stage8_chunked_benchmark runs each chunk with
+`--max-new-blocks 80 --max-session-minutes 45`. Either limit takes effect at
+the next committed scheduled block. Previously completed keys and additional
+per-session drift controls are excluded from the count. Admission, verification
+and controls consume wall time. A long block can cross the soft deadline.
+A paused session exits successfully, records remaining work and seals its
+session result. Completing the last scheduled block takes precedence.
+
+A new benchmark retains the verified pilot under run/pilot. For a surviving
+older research run, supply the original --pilot on the first resume (or to
+backup). Benchmark/resume still require --approve-pilot. On resume the bundled
+pilot passes the original protocol, runtime, manifests and budget checks.
+The source compatibility table names exact before/after digests for the three
+operational modules updated since the v2 pilot. All other recorded sources
+must match exactly.
+
+Use a dedicated **existing private** Kaggle Dataset, a single publisher and the
+owner's authenticated credentials. Notebook 10b publishes versioned snapshots
+including the pilot. Each upload carries an opaque .bin file containing the
+tar.gz archive so that the service retains its exact bytes. Confirmation downloads
+that specific file from the new version, verifies its archive and inventory SHA,
+then checks the unpacked run. Save the printed confirmed receipt externally.
+The next chunk starts after this check. On restart set RECOVERY to that receipt.
+For a surviving local run set RUN explicitly. Blocks lost with an ephemeral
+Kaggle disk before the first confirmed snapshot can only be recovered if another
+copy exists. Existing snapshots without a bundled pilot require the original
+pilot for admission. Extra sessions add verification, drift-control and upload
+time to the original single-session estimate.

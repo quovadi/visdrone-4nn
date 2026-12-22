@@ -251,3 +251,57 @@ def test_verify_rejects_replaced_timing_selection(monkeypatch):
     descriptor['timing_cohort']['sample_ids'].reverse()
     with pytest.raises(ValueError,match='timing cohort'):
         protocol.verify_timing(descriptor)
+
+
+def test_chunked_benchmark_snapshot_resume(tmp_path,monkeypatch):
+    from computational_efficiency import runner,inputs
+    import shutil
+    model=toy(); cfg={'toy':True}; info={'checkpoint_sha256':'test'}
+    objects=[{'sample_id':str(i),'label':0} for i in range(4)]
+    d={'objects':objects,'samples':4,'inputs':{},'timing_cohort':{'positions':list(range(4))},
+       'catalogue':{'tinyvit':{'baseline-v1':{'identity':info,'preprocessing':cfg,
+                                              'parameters':1,'checkpoint_bytes':1}}}}
+    contract={'descriptor':d,'sha256':canonical_hash(d)}
+    cells=[dict(model='tinyvit',group='baseline-v1',defense=None,batch_size=4,precision='fp32',
+                diagnostic=False,position='main',repetition=i,key=canonical_hash(i)) for i in range(3)]
+    for module in (runner,protocol):
+        monkeypatch.setattr(module,'schedule',lambda:cells)
+        monkeypatch.setattr(module,'pilot_schedule',lambda:cells[:1])
+    monkeypatch.setattr(runner,'estimate',lambda rows,seconds:{'within_budget':True,'count':len(rows)})
+    monkeypatch.setattr(runner,'runtime_record',lambda device:{'toy':True})
+    monkeypatch.setattr(inputs,'load',lambda *args:(model,cfg,info))
+    monkeypatch.setattr(inputs,'cache_rgb',lambda *args:torch.ones(4,3,224,224))
+    monkeypatch.setattr(runner,'check_parity',lambda *args:None)
+    seen=[]
+    def measure(m,x,c,device,**kwargs):
+        if c['position']=='main':seen.append(c['key'])
+        return run_block(m,x[:,:,:8,:8],c,'cpu',warmup=1)
+    monkeypatch.setattr(runner,'run_block',measure)
+    def execute(mode,**kwargs):
+        return runner._execute(contract,{},tmp_path,tmp_path/'out',mode,_device='cpu',**kwargs)
+    pilot=execute('pilot')
+    seen.clear()
+    run=execute('benchmark',max_new_blocks=1,pilot=pilot)
+    assert json.loads((run/'paused.json').read_text())['remaining_blocks']==2
+    assert not (run/'completed.json').exists()
+    snapshot=tmp_path/'snapshot'
+    sha=storage.backup(run,snapshot)
+    shutil.rmtree(pilot);shutil.rmtree(run)
+    storage.verify(snapshot,sha);storage.verify_run(snapshot)
+    shutil.copytree(snapshot,run);(run/'manifest.json').unlink()
+    runner.verify_pilot(run/'pilot',contract)
+    execute('benchmark',run=run,max_session_minutes=0.00001)
+    assert json.loads((run/'paused.json').read_text())['remaining_blocks']==1
+    execute('benchmark',run=run,max_new_blocks=1)
+    execute('benchmark',run=run,max_new_blocks=1)
+    assert seen==[c['key'] for c in cells]
+    assert (run/'completed.json').exists() and not (run/'paused.json').exists()
+    storage.verify_run(run)
+
+
+def test_pilot_source_compatibility_is_exact():
+    from computational_efficiency.session_compat import SOURCE_PAIRS,compatible_source
+    from training.consistency import file_digest
+    for name,(old,new) in SOURCE_PAIRS.items():
+        assert file_digest(Path(name))==new and compatible_source(name,old,new)
+        assert not compatible_source(name,old,'modified')
