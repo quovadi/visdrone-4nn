@@ -1,0 +1,28 @@
+name: Stage8 targeted CPU checks
+on:
+  push:
+    branches: [feature/computational-efficiency]
+  pull_request:
+    branches: [feature/adversarial-training]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      OMP_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
+      MPLCONFIGDIR: /tmp/stage8-mpl
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --index-url https://download.pytorch.org/whl/cpu 'torch>=2.4,<3' 'torchvision>=0.19,<1'
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pytest -q tests/test_computational_efficiency.py
+      - run: python -m computational_efficiency.cli smoke --synthetic --output /tmp/stage8-ci-smoke
+      - run: python -m compileall -q computational_efficiency tests/test_computational_efficiency.py
+      - run: git diff --check 15859cc016f8d8092429191b881e982e8e5e4b12...HEAD
